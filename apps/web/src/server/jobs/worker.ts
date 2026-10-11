@@ -29,15 +29,21 @@ function describe(error: unknown): string {
  * Single-concurrency worker: CPU-heavy image work runs one job at a time so it never
  * starves request handling in the same process.
  */
+/** Housekeeping run by a started worker on a fixed cadence (e.g. expiring abandoned uploads). */
+export type PeriodicTask = { name: string; everyMs: number; run(now: Date): Promise<unknown> };
+
 export function createWorker(options: {
   queue: JobQueue;
   handlers: Record<string, JobHandler>;
+  periodic?: PeriodicTask[];
   workerId?: string;
   now?: () => Date;
   backoffMs?: (attempt: number) => number;
   log?: Pick<Console, "warn" | "error">;
 }) {
   const { queue, handlers } = options;
+  const periodic = options.periodic ?? [];
+  const lastRun = new Map<string, number>();
   const workerId = options.workerId ?? `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
   const now = options.now ?? (() => new Date());
   const backoffMs = options.backoffMs ?? defaultBackoff;
@@ -79,12 +85,27 @@ export function createWorker(options: {
     return processed;
   }
 
+  /** Runs periodic tasks that are due. Each task is idempotent; failures are logged, not fatal. */
+  async function runPeriodic(): Promise<void> {
+    const at = now();
+    for (const task of periodic) {
+      if (at.getTime() - (lastRun.get(task.name) ?? 0) < task.everyMs) continue;
+      lastRun.set(task.name, at.getTime());
+      try {
+        await task.run(at);
+      } catch (error) {
+        log.error(`[jobs] periodic task ${task.name} failed: ${describe(error)}`);
+      }
+    }
+  }
+
   function tick() {
     if (running) {
       again = true;
       return;
     }
-    running = drain()
+    running = runPeriodic()
+      .then(() => drain())
       .then((count) => {
         lastLoggedError = "";
         return count;
@@ -109,6 +130,7 @@ export function createWorker(options: {
     workerId,
     processOne,
     drain,
+    runPeriodic,
     start(intervalMs = 5_000) {
       if (timer) return;
       timer = setInterval(tick, intervalMs);

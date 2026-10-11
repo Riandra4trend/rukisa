@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { UploadErrorCode } from "../domain/errors.ts";
 import { detectImageType } from "../domain/media-signature.ts";
 import { checkCandidate, uploadWindowState, type MediaType } from "../domain/upload-policy.ts";
-import type { DerivativeKind, MediaRecord, MediaRepository } from "./db/media-repository.ts";
+import type { DerivativeKind, GalleryFilter, MediaRecord, MediaRepository } from "./db/media-repository.ts";
 import type { EventRecord } from "./events.ts";
 import type { ObjectStorage, UploadTarget } from "./storage/types.ts";
 
@@ -16,6 +16,22 @@ export type ServiceResult<T> =
   | { ok: false; status: number; error: UploadErrorCode };
 
 export type InitUploadBody = { uploadId: string; upload: UploadTarget };
+
+export const BULK_ACTIONS = ["favorite", "unfavorite", "hide", "unhide", "delete"] as const;
+export type BulkAction = (typeof BULK_ACTIONS)[number];
+/** One request covers at most a whole event (capacity 500). */
+export const MAX_BULK_IDS = 500;
+/** How long "deleted permanently" confirmations stay visible to the host. */
+const RECENT_DELETION_MS = 10 * 60_000;
+
+export type BulkResult = {
+  action: BulkAction;
+  requested: number;
+  succeeded: string[];
+  /** Idempotent no-ops, e.g. a photo whose deletion was already accepted. */
+  skipped: Array<{ id: string; reason: "already_deleting" }>;
+  failed: Array<{ id: string; reason: "not_found" | "invalid_id" }>;
+};
 export type FinalizeBody = { uploadId: string; state: "verified"; bytes: number; type: MediaType };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -123,6 +139,10 @@ export function createMediaService(deps: {
       uploadExpiresAt: expiresAt.toISOString(),
       verifiedAt: null,
       derivativesStatus: null,
+      favoritedAt: null,
+      hiddenAt: null,
+      deletionRequestedAt: null,
+      deletedAt: null,
     };
     if (!(await deps.repo.insertWithinQuota(record, event.maxPhotos, at))) return fail(409, "quota_exceeded");
 
@@ -182,14 +202,55 @@ export function createMediaService(deps: {
     return record ? deps.repo.requeueDerivatives(record.id, now()) : false;
   }
 
+  /**
+   * Favorite / hide / delete for photos of ONE event (the caller has authorized that event).
+   * Ids from other events, unknown ids and photos no longer verified are reported as failed;
+   * nothing outside the event can be touched because every statement is scoped by event_id.
+   */
+  async function applyBulk(eventId: string, action: BulkAction, rawIds: unknown): Promise<BulkResult | null> {
+    if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > MAX_BULK_IDS) return null;
+    const unique = [...new Set(rawIds.map((id) => (typeof id === "string" ? id : "")))];
+    const ids = unique.filter((id) => UUID.test(id));
+    const failed: BulkResult["failed"] = unique.filter((id) => !UUID.test(id)).map((id) => ({ id, reason: "invalid_id" }));
+    const at = now();
+
+    let succeeded: string[];
+    let skipped: BulkResult["skipped"] = [];
+    switch (action) {
+      case "favorite":
+      case "unfavorite":
+        succeeded = await deps.repo.setFavorite(eventId, ids, action === "favorite", at);
+        break;
+      case "hide":
+      case "unhide":
+        succeeded = await deps.repo.setHidden(eventId, ids, action === "hide", at);
+        break;
+      case "delete": {
+        const result = await deps.repo.requestDeletion(eventId, ids, at);
+        succeeded = result.accepted;
+        skipped = result.alreadyDeleting.map((id) => ({ id, reason: "already_deleting" as const }));
+        break;
+      }
+    }
+    const handled = new Set([...succeeded, ...skipped.map((s) => s.id)]);
+    for (const id of ids) if (!handled.has(id)) failed.push({ id, reason: "not_found" });
+    return { action, requested: unique.length, succeeded, skipped, failed };
+  }
+
   return {
     initUpload,
     finalizeUpload,
     findVerifiedMedia,
     retryDerivatives,
+    applyBulk,
+    galleryCounts: (eventId: string) => deps.repo.galleryCounts(eventId, new Date(now().getTime() - RECENT_DELETION_MS)),
+    listSelectable: (eventId: string, filter: GalleryFilter) => deps.repo.listSelectable(eventId, filter),
+    retryFailedCleanup: (eventId: string) => deps.repo.retryFailedCleanup(eventId, now()),
+    retryFailedPreviews: (eventId: string) => deps.repo.retryFailedPreviews(eventId, now()),
     /** Callers must have authorized the media (findVerifiedMedia) first. */
     findDerivative: (mediaId: string, kind: DerivativeKind) => deps.repo.getDerivative(mediaId, kind),
-    listVerified: (eventId: string, page: { limit: number; offset: number }) => deps.repo.listVerified(eventId, page),
+    listVerified: (eventId: string, page: { limit: number; offset: number }, filter: GalleryFilter = "all") =>
+      deps.repo.listVerified(eventId, page, filter),
     stats: (eventId: string) => deps.repo.stats(eventId, now()),
     neighbors: (eventId: string, mediaId: string) =>
       UUID.test(mediaId) ? deps.repo.neighbors(eventId, mediaId) : Promise.resolve(null),

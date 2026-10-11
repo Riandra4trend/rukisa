@@ -115,7 +115,17 @@ export async function importLegacyMedia(
       if (existing.has(record.id)) continue;
       const verified = record.state === "verified";
       const inserted = await tx`
-        insert into media ${tx(toRow({ ...record, eventId: event!.id, derivativesStatus: verified ? "pending" : null }))}
+        insert into media ${tx(
+          toRow({
+            ...record,
+            eventId: event!.id,
+            derivativesStatus: verified ? "pending" : null,
+            favoritedAt: null,
+            hiddenAt: null,
+            deletionRequestedAt: null,
+            deletedAt: null,
+          }),
+        )}
         on conflict (id) do nothing
         returning id`;
       report.inserted += inserted.length;

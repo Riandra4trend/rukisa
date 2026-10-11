@@ -3,8 +3,9 @@ import { currentHost, getApp } from "@/server/app";
 import { HOST_SESSION_COOKIE } from "@/server/host-auth";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
-// Derivatives are small and immutable per media; a short private cache keeps gallery paging fast.
-const DERIVATIVE_CACHE = { "Cache-Control": "private, max-age=600" };
+// Derivatives may be cached, but must be revalidated on every use: a deleted photo has to stop
+// showing at once, even from the host's own browser cache. Unchanged thumbnails cost a 304.
+const DERIVATIVE_CACHE = { "Cache-Control": "private, no-cache" };
 
 type Params = { params: Promise<{ eventId: string; mediaId: string }> };
 
@@ -29,12 +30,19 @@ export async function GET(request: NextRequest, { params }: Params) {
 
   if (variant) {
     const derivative = await app.media.findDerivative(record.id, variant);
-    const object = derivative && (await app.storage.openRead(derivative.storageKey));
-    if (!derivative || !object) return new Response(null, { status: 404, headers: NO_STORE });
+    if (!derivative) return new Response(null, { status: 404, headers: NO_STORE });
+    // Checked only after authorization and the verified-state lookup above.
+    const etag = `"${record.id}-${variant}-${derivative.bytes}"`;
+    if (request.headers.get("if-none-match") === etag) {
+      return new Response(null, { status: 304, headers: { ...DERIVATIVE_CACHE, ETag: etag } });
+    }
+    const object = await app.storage.openRead(derivative.storageKey);
+    if (!object) return new Response(null, { status: 404, headers: NO_STORE });
     const name = record.originalName.replace(/\.[^.]+$/, "");
     return new Response(object.body, {
       headers: {
         ...DERIVATIVE_CACHE,
+        ETag: etag,
         "Content-Type": derivative.contentType,
         "Content-Length": String(object.size),
         "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(`${name}-${variant}.webp`)}`,

@@ -23,7 +23,7 @@ export function createDerivativesHandler(deps: {
   return {
     async run(job: Job) {
       const media = await deps.repo.get(job.subjectId);
-      // Nothing (left) to do: unknown, not verified, or already processed by an earlier run.
+      // Nothing (left) to do: unknown, not verified (incl. deleting/deleted), or already processed.
       if (!media || media.state !== "verified" || media.derivativesStatus === "ready") return;
 
       const original = await deps.storage.readAll(media.storageKey);
@@ -50,7 +50,10 @@ export function createDerivativesHandler(deps: {
           bytes: derivative.data.length,
         });
       }
-      await deps.repo.saveDerivatives(media.id, stored);
+      // Deleted while we were rendering: never resurrect previews of a deleted photo.
+      if (!(await deps.repo.saveDerivatives(media.id, stored))) {
+        for (const derivative of stored) await deps.storage.delete(derivative.storageKey);
+      }
     },
 
     async onGiveUp(job: Job, error: unknown) {

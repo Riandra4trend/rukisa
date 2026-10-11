@@ -2,6 +2,17 @@ import { TIME_ZONES, type IndonesianTimeZone } from "@/domain/time-zones";
 
 const sizeFormat = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 1 });
 
+/** "14 Nov 19.42": compact enough for a gallery tile caption. */
+export function formatShortDateTime(iso: string, zone: IndonesianTimeZone): string {
+  return new Intl.DateTimeFormat("id-ID", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: zone,
+  }).format(new Date(iso));
+}
+
 /** "14 Nov 2026, 19.42 WIB" in the event's own zone. */
 export function formatDateTime(iso: string, zone: IndonesianTimeZone): string {
   const text = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: zone }).format(

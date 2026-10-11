@@ -225,7 +225,7 @@ Evidence comes from `apps/web/test/fixtures/hevc-1200x800.heic`. It is a real HE
   - The storage driver only lets server-side writes reach derivative keys and signed uploads reach original keys, so an original is never written, replaced or deleted by processing. Derivative writes are atomic (temp file, then rename).
 - **Serving:**
   - `/api/host/events/[eventId]/media/[mediaId]?v=thumb|preview` goes through the same host → event → verified-media checks. It returns 401 without a session, 404 across events, and 400 for an unknown variant.
-  - Derivatives are cached as `private, max-age=600`. Originals stay `no-store`, and `?download=1` downloads the untouched original.
+  - Derivatives are cached as `private, max-age=600` (*changed in Milestone 2.2 to `private, no-cache` + ETag so deletions take effect immediately*). Originals stay `no-store`, and `?download=1` downloads the untouched original.
 - **UI:**
   - Galleries and the recent-photos strip use thumbnails, with `width`/`height` set. The detail page uses the preview.
   - Pending, unsupported and failed states are explicit. Failed previews offer "Coba buat ulang pratinjau".
@@ -240,6 +240,96 @@ Evidence comes from `apps/web/test/fixtures/hevc-1200x800.heic`. It is a real HE
 - Previews are WebP only (Safari 14+ / iOS 14+). There is no JPEG fallback.
 - Not tested on real devices or with real iPhone and Android camera files, including their EXIF variants, HDR gain maps and Display-P3 profiles. The P3 → sRGB conversion is sharp's default, not checked visually.
 - **Still explicitly deferred:** S3/R2 object storage, couple accounts, ZIP export, moderation (hide/delete), and a production retention policy.
+
+## Milestone 2.2: gallery management and cleanup (11 Oct 2026)
+
+**Status:** couples can favourite, hide and permanently delete photos, one at a time or in bulk, with verified storage cleanup. Nothing new was installed. It uses the existing stack: Next.js, PostgreSQL, `sharp`, the storage adapter and the job queue.
+
+### Photo states (migration `0003`, adapted from the existing schema)
+
+| Concern | Where it lives | Values |
+|---|---|---|
+| Upload/storage lifecycle | `media.state` | `pending → verified \| rejected` (unchanged); **`verified → deleting → deleted`** (new) |
+| Preview processing | `media.derivatives_status` (verified only) | `pending` (= processing) → `ready \| unsupported \| failed` |
+| Curation flags | `media.favorited_at`, `media.hidden_at` | null / timestamp; only on stored photos (check constraint) |
+| Deletion audit | `deletion_requested_at`, `deleted_at` | enforced consistent with `state` by a check constraint |
+
+**Every read** (gallery, detail, original and derivative routes, stats, neighbours, quota) only looks at `state = 'verified'`. As soon as a deletion is accepted, nothing is readable any more.
+
+Hidden photos stay `verified`, so hosts still see them. **Guest-visible reads must use the `guest_visible_media` view.** It filters out hidden, deleting, deleted and unverified photos inside the database. No guest-facing gallery exists yet; the view and its tests are the guard for future sharing.
+
+### Deletion (accepted, reversible design)
+
+1. **Request.** One SQL statement moves the photos from `verified` to `deleting`, scoped by `event_id`, and inserts or re-arms one `media.cleanup` job per photo. Double requests are reported as `already_deleting` and don't add a second job. Ids from another event are reported as `not_found` and nothing is touched.
+2. **Cleanup job.**
+   - It deletes the original, both deterministic derivative keys and any recorded derivative keys, then **re-`stat`s every key**.
+   - Only when all are gone does the row become `deleted`. The tombstone keeps no file name and no checksum, and the derivative rows are removed.
+   - Any error (EBUSY, EPERM, a delete that silently leaves the file) keeps the row `deleting` and retries after 10 s, 1 min and 5 min, up to 4 attempts.
+   - After the last attempt the job is `failed`. The dashboard then shows "Penghapusan … belum selesai" with **Coba hapus lagi**, which re-queues it.
+3. **Race with preview processing.**
+   - Preview jobs skip any photo that isn't `verified`.
+   - Saving previews re-checks the state under `SELECT … FOR UPDATE`. If the photo was deleted meanwhile, the job deletes the files it just wrote.
+   - Cleanup waits (retries) while a preview job for the same photo is running under a valid lease.
+   - Together these mean deleted previews can never be recreated.
+4. **What the host sees.**
+   - Right away: "N foto dihapus dari galeri … sedang dibersihkan dari penyimpanan."
+   - **"sudah dihapus permanen" appears only after cleanup verified the files are gone.**
+   - Deletion is irreversible. The dialog says so, defaults focus to "Batal", and suggests "Sembunyikan" as the reversible alternative.
+5. **No trash or recovery.** Deferred as unnecessary for the MVP: hiding already covers "not sure yet". Revisit if couples ask for undo.
+6. **Quota:** deleting a photo frees its capacity as soon as the deletion is accepted.
+
+### Other accepted choices
+
+- **Mutations go through one route handler,** `POST /api/host/events/[eventId]/media/actions`. Bulk actions are favourite, unfavourite, hide, unhide and delete. Event-level actions are retry-cleanup and retry-previews.
+  - Requests are checked in this order: same-origin (403), session (401), the host owns the event (404).
+  - Up to 500 ids per request (the event capacity), de-duplicated and validated as UUIDs.
+  - The response lists `succeeded`, `skipped` and `failed` per id, so the UI reports partial failures exactly.
+  - A route handler was chosen over Server Actions so the unauthorized and cross-event cases are testable over plain HTTP.
+- **"Select all":** `GET …/media/selection?filter=` returns every id in the filtered view across pages, with its flags, so the bulk bar shows the right labels ("Favoritkan" or "Hapus favorit", "Sembunyikan" or "Tampilkan").
+- **Optimistic UI** only for the single-photo favourite star. If the server doesn't confirm that exact id, the star rolls back and shows "Gagal disimpan". The component is keyed by the server value, so a refresh always re-syncs it. Bulk actions, hide and delete wait for the server.
+- **Caching:** previews and thumbnails are now `private, no-cache` with an ETag (it was `max-age=600`). Browser QA found that a deleted photo's cached thumbnail kept showing for up to 10 minutes. Unchanged thumbnails revalidate with a 304 (about 300 bytes).
+- **Housekeeping in the existing worker** (no new infrastructure):
+  - Every 10 minutes, pending uploads past their finalize deadline become `rejected` (`upload_expired`) and any bytes they left are deleted. These were never confirmed to the guest, and verified originals are never touched.
+  - Failed previews can be re-queued per photo or with "Coba buat ulang" for the event. Unsupported HEIC isn't bulk-retried.
+- **`pnpm media:reconcile`** is a dry run unless given `--apply`.
+  - It removes derivatives whose photo is missing, pending, rejected or deleted.
+  - It removes originals whose row is rejected or deleted.
+  - It removes `.part`/`.tmp` leftovers older than 24 hours.
+  - **Originals without a database row are only reported, never removed,** because they could be legacy data that hasn't been imported.
+  - Verified originals are never touched, whatever their preview status.
+- **Gallery UX:**
+  - Filters (Semua, Favorit, Tersembunyi) show counts and share one row with "Pilih"; on phones the filters scroll sideways.
+  - Tiles stay clean: number, short time, star. Hidden tiles are dimmed with a "Tersembunyi" badge.
+  - Selection mode uses real checkboxes: Space selects, Escape exits, and the bulk bar sticks to the bottom.
+  - The confirmation is a native modal `<dialog>`.
+  - There are explicit empty states for each filter, plus notices for background work.
+
+### HEIC in this milestone
+
+- Nothing changed on the server: originals are kept, and the existing fallback stays. No libde265, custom libvips, conversion libraries or services.
+- **Browser-native display, investigated and implemented narrowly:**
+  - On the photo **detail** page only, for HEIC originals marked `unsupported`, the browser is asked whether it can decode HEIC.
+  - It does this by loading `public/heic-probe.heic`, a 10.7 KB synthetic, non-private image.
+  - If it can, the original is shown through the authorized route. Otherwise the existing fallback stays.
+  - Galleries never load originals.
+  - **Verified only in Chromium,** where the probe fails and the fallback shows with no broken image. **Not verified on Safari or iOS:** no Apple device is available here.
+- **Follow-up experiment (documented, NOT implemented): a browser-made JPEG from HEIC on supported iPhones.**
+  - On iOS Safari, after the original HEIC upload is verified, the guest's browser would decode the HEIC it already has (`createImageBitmap`), draw a downscaled copy (≤ 1600 px) to a canvas, and upload `canvas.toBlob('image/jpeg')` to a *separate, signed derivative slot*.
+  - The server would accept it only as a display preview. It would re-encode it through `sharp` (stripping metadata), check that the dimensions are plausible, and never touch the original.
+  - Open risks:
+    - The preview is client-supplied, so it could differ from the original. It would be labelled and shown to the host only.
+    - iOS canvas size limits.
+    - Colour management (Display-P3).
+    - Extra upload time and battery on weak venue Wi-Fi.
+    - It needs iPhone device testing before any commitment.
+
+### Remaining limitations
+
+- No undo or trash for deletion (by design). No ZIP export, no couple accounts, no sharing.
+- One worker per web process. Bulk deletion of hundreds of photos cleans up sequentially, in seconds per photo.
+- `media:reconcile` is manual. It isn't scheduled, because it walks the whole storage tree.
+- Deleted tombstones and old `done` job rows accumulate. There's no pruning yet, and the volume is small at MVP scale.
+- Not tested on real touch devices or with screen readers; keyboard and focus were checked in Chromium only.
 
 ## Recommendations pending technical validation (NOT approved external commitments)
 

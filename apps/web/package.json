@@ -12,7 +12,8 @@
     "check": "pnpm typecheck && pnpm lint && pnpm test",
     "db:migrate": "node --env-file-if-exists=.env.local --no-warnings=ExperimentalWarning scripts/migrate.ts",
     "db:import-legacy": "node --env-file-if-exists=.env.local --no-warnings=ExperimentalWarning scripts/import-legacy-media.ts",
-    "media:process": "node --env-file-if-exists=.env.local --no-warnings=ExperimentalWarning scripts/process-media.ts"
+    "media:process": "node --env-file-if-exists=.env.local --no-warnings=ExperimentalWarning scripts/process-media.ts",
+    "media:reconcile": "node --env-file-if-exists=.env.local --no-warnings=ExperimentalWarning scripts/reconcile-storage.ts"
   },
   "dependencies": {
     "next": "16.4.0",

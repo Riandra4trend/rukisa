@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { JPEG_BYTES, putToTarget, tempDir } from "../test-helpers.ts";
@@ -74,6 +74,23 @@ test("server-side writes only reach derivative keys; uploads only reach original
     storage.createUploadTarget({ key: derivative, contentType: "image/webp", size: 2, expiresAt: later }),
   );
   assert.equal(await storage.readAll(KEY.replace("0b7f", "9b7f")), null);
+});
+
+test("listing returns valid keys only; leftover temp files are listed and removable, nothing else", async (t) => {
+  const { root, storage, target } = await setup(t);
+  await putToTarget(storage, target, JPEG_BYTES, { now });
+  const dir = path.join(root, "objects", "events", "evt-test", "originals");
+  await writeFile(path.join(dir, "0b7f6c8e-3c1a-4e7a-9a51-2f5c3d8e9a11.part"), "partial");
+  await writeFile(path.join(dir, "notes.txt"), "not ours");
+
+  assert.deepEqual(await storage.list("events/"), [KEY]);
+  const temp = await storage.listTemporary();
+  assert.deepEqual(temp.map((f) => f.path), ["events/evt-test/originals/0b7f6c8e-3c1a-4e7a-9a51-2f5c3d8e9a11.part"]);
+  await storage.removeTemporary(temp[0]!.path);
+  assert.deepEqual(await storage.listTemporary(), []);
+  await assert.rejects(storage.removeTemporary("events/evt-test/originals/notes.txt"));
+  await assert.rejects(storage.removeTemporary("../../outside.tmp"));
+  assert.ok(await storage.stat(KEY), "the original is untouched");
 });
 
 test("wrong content type and invalid keys are refused", async (t) => {

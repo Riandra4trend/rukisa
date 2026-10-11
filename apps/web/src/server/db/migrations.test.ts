@@ -10,9 +10,13 @@ test("migrations are recorded once and re-running is a no-op", async (t) => {
   const again = await runMigrations(sql);
   assert.deepEqual(again.applied, []);
   assert.ok(again.skipped.includes("0001_initial.sql"));
-  const tables = await sql<{ table_name: string }[]>`
-    select table_name from information_schema.tables where table_schema = current_schema() order by 1`;
-  assert.deepEqual(tables.map((r) => r.table_name), ["events", "hosts", "jobs", "media", "media_derivatives", "schema_migrations"]);
+  const relations = await sql<{ table_name: string; table_type: string }[]>`
+    select table_name, table_type from information_schema.tables where table_schema = current_schema() order by 1`;
+  assert.deepEqual(
+    relations.filter((r) => r.table_type === "BASE TABLE").map((r) => r.table_name),
+    ["events", "hosts", "jobs", "media", "media_derivatives", "schema_migrations"],
+  );
+  assert.deepEqual(relations.filter((r) => r.table_type === "VIEW").map((r) => r.table_name), ["guest_visible_media"]);
 });
 
 test("an edited, already-applied migration is refused", async (t) => {

@@ -3,6 +3,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { retryPreviewAction } from "@/features/host/actions";
 import styles from "@/features/host/dashboard.module.css";
+import { HeicNativePreview } from "@/features/host/HeicNativePreview";
+import { PhotoActions } from "@/features/host/PhotoActions";
 import { PhotoImage } from "@/features/host/PhotoImage";
 import { RefreshWhilePending } from "@/features/host/RefreshWhilePending";
 import { formatBytes, formatDateTime } from "@/lib/format";
@@ -57,13 +59,15 @@ export default async function PhotoDetailPage({ params }: Props) {
             <p className={styles.muted}>File aslinya sudah tersimpan dan bisa diunduh sekarang.</p>
           </div>
         ) : status === "unsupported" ? (
-          <div className={styles.missing}>
-            <p className={styles.emptyPanelTitle}>Pratinjau {format} belum bisa dibuat.</p>
-            <p className={styles.muted}>
-              Server ini belum bisa membaca format ini untuk membuat pratinjau. File aslinya tersimpan utuh dan bisa
-              diunduh.
-            </p>
-          </div>
+          <HeicNativePreview src={src} alt={`Foto ${neighbors?.position ?? ""} dari tamu (file asli)`}>
+            <div className={styles.missing}>
+              <p className={styles.emptyPanelTitle}>Pratinjau {format} belum bisa dibuat.</p>
+              <p className={styles.muted}>
+                Server ini belum bisa membaca format ini untuk membuat pratinjau. File aslinya tersimpan utuh dan bisa
+                diunduh.
+              </p>
+            </div>
+          </HeicNativePreview>
         ) : (
           <div className={styles.missing}>
             <p className={styles.emptyPanelTitle}>Pratinjau gagal dibuat.</p>
@@ -84,6 +88,20 @@ export default async function PhotoDetailPage({ params }: Props) {
         <h2 id="photo-title" className={styles.sectionTitle}>
           Foto {neighbors?.position} dari {neighbors?.total}
         </h2>
+        {photo.hiddenAt && (
+          <p className={styles.hiddenNote}>
+            <span className={styles.hiddenBadge}>Tersembunyi</span> Tidak akan ikut dibagikan ke tamu. Hanya kalian yang
+            melihatnya.
+          </p>
+        )}
+        <PhotoActions
+          eventId={event.id}
+          mediaId={photo.id}
+          name={photo.originalName}
+          favorite={photo.favoritedAt !== null}
+          hidden={photo.hiddenAt !== null}
+          galleryHref={base}
+        />
         <dl className={styles.meta}>
           <div>
             <dt>Nama file</dt>

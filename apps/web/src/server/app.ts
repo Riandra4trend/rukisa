@@ -1,8 +1,10 @@
 import { sharedSql, type Sql } from "./db/client.ts";
-import { DERIVATIVES_JOB, createMediaRepository } from "./db/media-repository.ts";
+import { CLEANUP_JOB, DERIVATIVES_JOB, createMediaRepository } from "./db/media-repository.ts";
 import { createJobQueue } from "./jobs/job-queue.ts";
 import { createWorker, type Worker } from "./jobs/worker.ts";
+import { createCleanupHandler } from "./media/cleanup-job.ts";
 import { createDerivativesHandler } from "./media/derivatives-job.ts";
+import { createUploadExpiry } from "./media/maintenance.ts";
 import { loadConfig, type AppConfig } from "./config.ts";
 import { createEventRepository, type EventRepository } from "./events.ts";
 import { createAttemptLimiter, readHostSession, type HostSession } from "./host-auth.ts";
@@ -49,9 +51,14 @@ export function getWorker(): Worker {
   const shared = globalThis as { __rukisaWorker?: Worker };
   if (!shared.__rukisaWorker) {
     const { sql, storage } = getApp();
+    const repo = createMediaRepository(sql);
     shared.__rukisaWorker = createWorker({
       queue: createJobQueue(sql),
-      handlers: { [DERIVATIVES_JOB]: createDerivativesHandler({ repo: createMediaRepository(sql), storage }) },
+      handlers: {
+        [DERIVATIVES_JOB]: createDerivativesHandler({ repo, storage }),
+        [CLEANUP_JOB]: createCleanupHandler({ repo, storage }),
+      },
+      periodic: [{ name: "expire-abandoned-uploads", everyMs: 10 * 60_000, run: createUploadExpiry({ repo, storage }) }],
     });
   }
   return shared.__rukisaWorker;

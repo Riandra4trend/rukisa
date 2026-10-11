@@ -17,6 +17,7 @@
     "db:down": "docker compose down",
     "db:migrate": "pnpm --filter web db:migrate",
     "db:import-legacy": "pnpm --filter web db:import-legacy",
-    "media:process": "pnpm --filter web media:process"
+    "media:process": "pnpm --filter web media:process",
+    "media:reconcile": "pnpm --filter web media:reconcile"
   }
 }

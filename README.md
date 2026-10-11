@@ -49,6 +49,14 @@ The worker runs inside the Next.js server (`pnpm dev` / `pnpm start`). Queued wo
 
 HEIC (HEVC) photos are kept and downloadable, but the bundled decoder can't make previews for them. See `docs/decisions.md`.
 
+### Managing photos
+
+In the dashboard's **Foto** tab you can favourite and hide photos, and **permanently delete** them, one at a time or in bulk with **Pilih**.
+
+- Hidden photos stay stored and visible to you, but are excluded from anything guests could ever see.
+- **Deletion cannot be undone.** Photos disappear immediately. The original and its previews are then removed from storage by a background job, and the dashboard only reports them as permanently deleted once that removal has been verified. If storage refuses, for example because a file is locked, the dashboard shows a retry.
+- `pnpm media:reconcile` reports orphaned files, such as previews of deleted photos, stale temp files, or originals without a database record. `pnpm media:reconcile --apply` removes the safe ones. Originals without a record are never removed automatically.
+
 ### Checks
 
 ```sh
@@ -88,8 +96,9 @@ The first start also creates the `rukisa_test` database used by automated tests.
 ```text
 compose.yaml                 PostgreSQL 18 (dev only)
 apps/web/
-  db/migrations/             versioned SQL (0001_initial, 0002_media_derivatives)
-  scripts/                   migrate.ts, import-legacy-media.ts, process-media.ts
+  db/migrations/             versioned SQL (0001_initial, 0002_media_derivatives, 0003_gallery_management)
+  scripts/                   migrate.ts, import-legacy-media.ts, process-media.ts, reconcile-storage.ts
+  public/heic-probe.heic     synthetic file used to ask a browser whether it can display HEIC
   test/fixtures/             real HEVC HEIC test file (+ how it was made)
   src/app/                   routes: / (landing), /e/[code] (guest), /host/** (dashboard), /api/**
   src/features/landing/      landing page + product previews

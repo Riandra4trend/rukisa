@@ -1,4 +1,4 @@
-import type { DerivativesStatus, GalleryMedia } from "@/server/db/media-repository";
+import type { DerivativesStatus, Dimensions } from "@/server/db/media-repository";
 import styles from "./dashboard.module.css";
 import { PhotoImage } from "./PhotoImage";
 
@@ -8,8 +8,15 @@ const PLACEHOLDER: Record<Exclude<DerivativesStatus, "ready">, string> = {
   failed: "Pratinjau gagal dibuat",
 };
 
+export type ThumbSource = {
+  id: string;
+  thumb: Dimensions | null;
+  derivativesStatus: DerivativesStatus | null;
+  verifiedType: string | null;
+};
+
 /** Gallery tile image: the 400 px WebP thumbnail, never the full-resolution original. */
-export function GalleryThumb({ eventId, photo }: { eventId: string; photo: GalleryMedia }) {
+export function GalleryThumb({ eventId, photo }: { eventId: string; photo: ThumbSource }) {
   if (photo.thumb) {
     return (
       <PhotoImage

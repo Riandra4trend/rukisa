@@ -2,6 +2,48 @@
 
 Legend: ✅ verified, with what verified it · ⬜ **not tested**
 
+## Milestone 2.2: gallery management (11 Oct 2026)
+
+**`pnpm test`:** 74 of 74 passed. The new cases are:
+
+- favourite/hide persistence and filters
+- guest-visible view excludes hidden photos
+- bulk validation
+- partial failure, plus cross-event ids reported `not_found`
+- double deletion
+- reads revoked at once
+- cleanup removes the original and derivatives and scrubs the tombstone
+- filesystem delete failure: retries → `failed` → host retry → `deleted`
+- a delete that silently leaves the file is not counted as success
+- crashed cleanup reclaimed after the lease
+- preview render racing a deletion (no resurrected files)
+- cleanup waits for a running preview job
+- abandoned uploads expire (bytes removed, verified photos untouched)
+- reconcile: dry run vs apply; unknown originals never removed
+- temp-file listing is path-safe
+
+**Browser run:** a headless Chromium production build with 320 + 4 photos seeded through the guest protocol passed all 33 checks.
+
+| Case | Result |
+|---|---|
+| Large gallery: 48 tiles/page, 7 pages, counts; page load ~0.5 s; lazy thumbnails only (36 of 48 on first view, 34 KB) | ✅ |
+| Thumbnails `private, no-cache` + ETag: repeat views cost ~300 bytes of headers | ✅ |
+| Empty gallery and empty "Favorit" filter states | ✅ |
+| Favourite star: instant, persisted after reload; with the API blocked it rolls back and says "Gagal disimpan" (DB unchanged) | ✅ |
+| Keyboard: Space on a focused tile selects it; dialog focuses "Batal"; Escape cancels without deleting | ✅ |
+| Bulk favourite (3), bulk hide (2) with dimmed + badged tiles; guest-visible view drops them | ✅ |
+| Partial failure: a selected photo deleted elsewhere → "2 foto disembunyikan … 1 foto tidak bisa diubah" | ✅ |
+| Select all across 7 pages → bulk favourite/unfavourite of 319 photos (~0.3 s) | ✅ |
+| Bulk delete: thumbnails 404 immediately; original + thumb + preview verified gone from disk; "sudah dihapus permanen" only afterwards | ✅ |
+| Double delete → `already_deleting`, still one cleanup job | ✅ |
+| **Real file lock (Windows `FileShare.None`)**: cleanup gets EBUSY, stays `deleting`, retries; UI says still in progress; forced `failed` → "Coba hapus lagi" → verified deletion | ✅ |
+| No session → 401; cross-origin → 403; A's photos via event B → per-photo `not_found`; unknown event → 404; bad action → 400 | ✅ |
+| Detail page: hide badge persists; delete → back to gallery, photo page 404 | ✅ |
+| HEIC detail in Chromium: no native decoder → fallback text, no broken image | ✅ |
+| 375 px: gallery and selection mode without horizontal overflow; screenshots reviewed (mobile toolbar reworked after review) | ✅ |
+
+**Not tested:** Safari/iOS (including HEIC native display), real touch devices, and screen readers (VoiceOver/TalkBack).
+
 ## Milestone 2.1: image pipeline (11 Oct 2026)
 
 **`pnpm test`** ran 61 tests (`sharp` 0.35.5, PostgreSQL 18.6), and all 61 passed. They use real encoded images: JPEG with EXIF orientation 6 and GPS, PNG with alpha, WebP, corrupt and truncated JPEG, plus the committed real HEVC HEIC. They cover:

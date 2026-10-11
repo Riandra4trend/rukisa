@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { SIGNATURE_BYTES } from "../../domain/media-signature.ts";
@@ -42,7 +42,12 @@ export type ReceiveUploadResult =
 
 export type LocalObjectStorage = ObjectStorage & {
   receiveUpload(input: ReceiveUploadInput): Promise<ReceiveUploadResult>;
+  /** Leftover `.part`/`.tmp` files from interrupted writes (relative paths). */
+  listTemporary(): Promise<Array<{ path: string; modifiedAt: Date }>>;
+  removeTemporary(relativePath: string): Promise<void>;
 };
+
+const TEMPORARY_FILE = /\.(part|tmp)$/;
 
 function canonicalPut(key: string, expires: number, size: number, contentType: string): string {
   return ["PUT", key, expires, size, contentType].join("\n");
@@ -208,6 +213,46 @@ export function createLocalStorage(options: { rootDir: string; secret: string })
     }
   }
 
+  async function walk(): Promise<Array<{ path: string; modifiedAt: Date }>> {
+    const files: Array<{ path: string; modifiedAt: Date }> = [];
+    async function visit(dir: string, relative: string) {
+      let entries;
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch (error) {
+        if (isErrno(error, "ENOENT")) return;
+        throw error;
+      }
+      for (const entry of entries) {
+        const child = relative ? `${relative}/${entry.name}` : entry.name;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) await visit(full, child);
+        else if (entry.isFile()) files.push({ path: child, modifiedAt: (await stat(full)).mtime });
+      }
+    }
+    await visit(objectsDir, "");
+    return files;
+  }
+
+  async function list(prefix: string): Promise<string[]> {
+    return (await walk())
+      .map((file) => file.path)
+      .filter((key) => key.startsWith(prefix) && isValidObjectKey(key))
+      .sort();
+  }
+
+  async function listTemporary() {
+    return (await walk()).filter((file) => TEMPORARY_FILE.test(file.path));
+  }
+
+  async function removeTemporary(relativePath: string): Promise<void> {
+    const full = path.resolve(objectsDir, ...relativePath.split("/"));
+    if (!TEMPORARY_FILE.test(full) || !full.startsWith(path.resolve(objectsDir) + path.sep)) {
+      throw new Error("Not a temporary file inside storage");
+    }
+    await rm(full, { force: true });
+  }
+
   async function statObject(key: string): Promise<{ size: number } | null> {
     try {
       return { size: (await stat(objectPath(key))).size };
@@ -236,5 +281,18 @@ export function createLocalStorage(options: { rootDir: string; secret: string })
     }
   }
 
-  return { isDemo: true, createUploadTarget, receiveUpload, inspect, stat: statObject, put, readAll, delete: remove, openRead };
+  return {
+    isDemo: true,
+    createUploadTarget,
+    receiveUpload,
+    inspect,
+    stat: statObject,
+    put,
+    readAll,
+    list,
+    listTemporary,
+    removeTemporary,
+    delete: remove,
+    openRead,
+  };
 }

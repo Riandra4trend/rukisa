@@ -54,6 +54,14 @@ export function RetryIcon() {
   );
 }
 
+export function StarIcon({ filled = false }: { filled?: boolean }) {
+  return (
+    <Icon strokeWidth={1.7} fill={filled ? "currentColor" : "none"}>
+      <path d="m12 3.8 2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.6-5 2.6.9-5.6-4-3.9 5.6-.8z" />
+    </Icon>
+  );
+}
+
 export function CloseIcon() {
   return (
     <Icon strokeWidth={2}>

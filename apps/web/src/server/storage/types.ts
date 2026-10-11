@@ -28,6 +28,8 @@ export type ObjectStorage = {
   put(key: string, body: Uint8Array, contentType: string): Promise<void>;
   /** Whole object into memory (originals are capped at 25 MB). S3: GetObject. */
   readAll(key: string): Promise<Buffer | null>;
+  /** All valid object keys under a prefix (reconciliation only). S3: ListObjectsV2. */
+  list(prefix: string): Promise<string[]>;
   delete(key: string): Promise<void>;
   openRead(key: string): Promise<{ body: ReadableStream<Uint8Array>; size: number } | null>;
 };
