@@ -1,0 +1,30 @@
+# Local development services only. The Next.js app runs on the host (pnpm dev).
+name: rukisa
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rukisa
+      # Local-only credentials. Never reuse outside this machine.
+      POSTGRES_PASSWORD: rukisa_local_dev
+      POSTGRES_DB: rukisa
+    ports:
+      # Bound to loopback so the database is not exposed on the LAN.
+      # 5433 avoids clashing with another local PostgreSQL on the default port.
+      - "127.0.0.1:${RUKISA_PG_PORT:-5433}:5432"
+    volumes:
+      # PostgreSQL 18 images keep data under /var/lib/postgresql/<major>/docker.
+      - rukisa_pgdata:/var/lib/postgresql
+      # Runs once, on first initialization of an empty volume.
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rukisa -d rukisa"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  rukisa_pgdata:

@@ -1,0 +1,33 @@
+{
+  "name": "web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "node --env-file-if-exists=.env.local --test --no-warnings=ExperimentalWarning \"src/**/*.test.ts\"",
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "db:migrate": "node --env-file-if-exists=.env.local --no-warnings=ExperimentalWarning scripts/migrate.ts",
+    "db:import-legacy": "node --env-file-if-exists=.env.local --no-warnings=ExperimentalWarning scripts/import-legacy-media.ts",
+    "media:process": "node --env-file-if-exists=.env.local --no-warnings=ExperimentalWarning scripts/process-media.ts"
+  },
+  "dependencies": {
+    "next": "16.4.0",
+    "postgres": "3.4.9",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "sharp": "0.35.5",
+    "uqr": "0.1.3"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "16.4.0",
+    "typescript": "~6.0.3"
+  }
+}

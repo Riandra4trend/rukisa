@@ -1,0 +1,133 @@
+import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
+import type { Job, JobQueue } from "./job-queue.ts";
+
+/** Thrown by handlers when retrying cannot help (undecodable image, missing original). */
+export class PermanentJobError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "PermanentJobError";
+    this.code = code;
+  }
+}
+
+export type JobHandler = {
+  run(job: Job): Promise<void>;
+  /** Called once when the job is given up (permanent error or attempts exhausted). */
+  onGiveUp(job: Job, error: unknown): Promise<void>;
+};
+
+const BACKOFF_MS = [10_000, 60_000, 5 * 60_000];
+const defaultBackoff = (attempt: number) => BACKOFF_MS[attempt - 1] ?? 15 * 60_000;
+
+function describe(error: unknown): string {
+  return (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).slice(0, 500);
+}
+
+/**
+ * Single-concurrency worker: CPU-heavy image work runs one job at a time so it never
+ * starves request handling in the same process.
+ */
+export function createWorker(options: {
+  queue: JobQueue;
+  handlers: Record<string, JobHandler>;
+  workerId?: string;
+  now?: () => Date;
+  backoffMs?: (attempt: number) => number;
+  log?: Pick<Console, "warn" | "error">;
+}) {
+  const { queue, handlers } = options;
+  const workerId = options.workerId ?? `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
+  const now = options.now ?? (() => new Date());
+  const backoffMs = options.backoffMs ?? defaultBackoff;
+  const log = options.log ?? console;
+
+  let running: Promise<number> | null = null;
+  let again = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let lastLoggedError = "";
+
+  /** Claims and runs one due job. False when nothing is due. */
+  async function processOne(): Promise<boolean> {
+    const job = await queue.claim(workerId, now());
+    if (!job) return false;
+    const handler = handlers[job.kind];
+    try {
+      if (!handler) throw new PermanentJobError("unknown_kind", `No handler for job kind ${job.kind}`);
+      // Reclaimed after crashes more times than allowed: stop instead of crash-looping.
+      if (job.attempts > job.maxAttempts) throw new PermanentJobError("attempts_exhausted", "Worker stopped mid-job too often");
+      await handler.run(job);
+      await queue.complete(job, workerId, now());
+    } catch (error) {
+      const message = describe(error);
+      if (error instanceof PermanentJobError || job.attempts >= job.maxAttempts) {
+        await handler?.onGiveUp(job, error);
+        await queue.fail(job, workerId, message, now());
+        log.warn(`[jobs] ${job.kind} ${job.subjectId} gave up after ${job.attempts} attempt(s): ${message}`);
+      } else {
+        await queue.retryLater(job, workerId, message, new Date(now().getTime() + backoffMs(job.attempts)), now());
+      }
+    }
+    return true;
+  }
+
+  /** Runs due jobs until none are left (or `max` were processed). */
+  async function drain(max = 100): Promise<number> {
+    let processed = 0;
+    while (processed < max && (await processOne())) processed += 1;
+    return processed;
+  }
+
+  function tick() {
+    if (running) {
+      again = true;
+      return;
+    }
+    running = drain()
+      .then((count) => {
+        lastLoggedError = "";
+        return count;
+      })
+      .catch((error) => {
+        // e.g. database down: keep polling, but don't repeat the same log line every tick.
+        const message = describe(error);
+        if (message !== lastLoggedError) log.error(`[jobs] worker error: ${message}`);
+        lastLoggedError = message;
+        return 0;
+      })
+      .finally(() => {
+        running = null;
+        if (again) {
+          again = false;
+          tick();
+        }
+      });
+  }
+
+  return {
+    workerId,
+    processOne,
+    drain,
+    start(intervalMs = 5_000) {
+      if (timer) return;
+      timer = setInterval(tick, intervalMs);
+      timer.unref?.();
+      tick();
+    },
+    stop() {
+      clearInterval(timer);
+      timer = undefined;
+    },
+    /** Ask a started worker to look for work now (e.g. right after an upload is verified). */
+    nudge() {
+      if (timer) setImmediate(tick);
+    },
+    /** Resolves when the current run (if any) finishes. */
+    async idle(): Promise<void> {
+      while (running) await running;
+    },
+  };
+}
+
+export type Worker = ReturnType<typeof createWorker>;

@@ -1,0 +1,17 @@
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+
+# Local demo storage (uploaded photos + JSON records). Never commit.
+.data/
+
+# Env files: commit only .env.example
+.env
+.env.*
+!.env.example
+
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store

@@ -1,0 +1,254 @@
+# Rukisa — Decision Log
+
+*Initialized 10 October 2026. Keep entries factual, concise, dated, and distinguish approved choices from hypotheses.*
+
+## Approved/accepted project choices
+
+- **Name:** Rukisa (approved **working brand**, not trademark/domain clearance).
+- **Art direction:** Quiet Evergreen / Ivory Film; Forest `#232A24`, Ivory `#F5F0E7`, Champagne `#D8C7A9`. See `BRAND_GUIDE.md`.
+- **Product focus:** Guest-contributed authentic moments around a wedding, with RSVP/check-in integration planned later.
+- **Engineering style:** Solo-developer-friendly, TypeScript, pnpm, modular monolith, minimal dependency changes, no unnecessary platform complexity.
+- **First implementation milestone:** Reliable photo contribution vertical slice + minimal protected host verification gallery if credentials/integration exist.
+- **Privacy:** Host gallery private by default, communal contributions no login and no forced identity, original received bytes preserved.
+
+## Milestone 1: guest photo upload slice (10 Oct 2026)
+
+**Status:** working prototype in **demo mode**. No production storage, database or couple accounts exist yet.
+
+### Accepted for this slice (reversible)
+
+- **Baseline:** pnpm workspace with `apps/web` only, running Next.js 16.4 (App Router), React 19.3 and TypeScript 6.0. TypeScript 7 is the current "latest" release, but typescript-eslint supports only versions below 6.1. Linting uses ESLint 9 with `eslint-config-next`, because `eslint-plugin-react` does not support ESLint 10 yet. There are **no other dependencies**.
+- **Tests:** built-in `node:test` with Node's native TypeScript stripping (Node 22.18 or later), so there are no test dependencies. Modules under test use relative `.ts` imports and erasable-only syntax.
+- **Upload protocol:**
+  1. `init` validates the claimed type and size and the event quota, generates the object key on the server, and returns a signed PUT URL valid for 15 minutes.
+  2. The browser PUTs the bytes directly to storage. Uploads never overwrite an existing object.
+  3. `finalize` checks that the object exists, has the exact declared size and has a photo signature (magic bytes), then records its sha256. It is idempotent and locked per upload.
+  4. Only after finalize does the UI say **Tersimpan**. Bytes that fail verification are deleted.
+- **Limits (PRD test values, not validated):** 25 MB per file, 10 files per batch (enforced client-side), and an event quota of 500. The quota counts verified uploads plus pending uploads that haven't expired.
+- **Client reliability:**
+  - 2 uploads run in parallel.
+  - Transient errors get 1 automatic retry.
+  - An upload with no progress for 45 s counts as stalled.
+  - Finalize is retried up to 3 times without re-sending the bytes.
+  - Guests can retry one photo or all failed photos.
+  - A beforeunload prompt warns before closing the tab while photos are sending.
+  - Nothing claims that uploads continue in the background.
+- **Communal link `/e/<captureCode>`:** the code is a rotatable, contribute-only capability and never grants read access. Pages are `noindex` and sent with `Referrer-Policy: same-origin`.
+- **Demo boundary (`RUKISA_STORAGE_DRIVER=local`):**
+  - Originals go to `<dataDir>/objects` through `/api/demo-storage`, a signed and expiring PUT endpoint that mirrors a presigned S3 PUT. Records went to `<dataDir>/media.json` (*superseded by PostgreSQL in Milestone 2*).
+  - Every guest and host screen shows a "Mode demo" strip.
+  - This is not production storage: there is no replication, backup or lifecycle cleanup, and it assumes a single process.
+- **Host access (demo):**
+  - One shared `RUKISA_HOST_ACCESS_KEY` is exchanged for an HMAC-signed, HttpOnly, event-scoped session cookie that lasts 12 hours (*host-scoped since Milestone 2*).
+  - Rotating the key or the secret ends every session.
+  - The gallery is disabled when no key is set.
+  - Media reads return 401 without a session and 404 for media outside the event or not verified.
+  - This does **not** replace couple accounts.
+
+### Design: composition (brand identity unchanged)
+
+Three layout directions were considered within Quiet Evergreen / Ivory Film:
+
+1. **Journal Page (selected).** A single-column editorial page with large serif names, one prompt, and two actions in thumb reach. The guest's own photos become the hero in a numbered contact sheet (01, 02…). On desktop the intro sits as a sticky left column with the sheet on the right. It is the simplest option, has no hero-image dependency and suits weak connections.
+2. **Full-bleed Cover.** A host photo as the full-screen hero, with ivory names over it and actions in a forest bottom sheet. Rejected for now: it needs a host photo (none in this slice, and stock is not allowed), costs bandwidth on venue Wi-Fi, gives unreliable overlay contrast, and makes the page dark-dominant.
+3. **Darkroom Contact Strip.** A forest "darkroom" with a horizontal film strip, frame counters and sprocket details. Rejected: horizontal scrolling is hard for older guests, the guide warns against skeuomorphic film props, and heavy dark surfaces suit admin screens rather than guest flows.
+
+Reference observations came from a text-only research pass, so no screenshots were reviewed:
+
+- Wedibox offers an upload-only page with a single main button, tells guests to keep the page open, and warns that Instagram and Facebook in-app browsers can block the picker. Rukisa adds a hint for in-app browsers.
+- Wedibox and GUESTPIX ask guests for a name. Rukisa deliberately doesn't.
+- Magnum's contact sheets show the shooting order as numbered frames, which inspired the sheet numbering.
+- Kinfolk pairs uppercase labels with a "1 / 10"-style counter, which inspired the eyebrow and counters.
+
+Tokens and type:
+
+- Colour roles come from `BRAND_GUIDE.md` and are set as CSS variables in `apps/web/src/app/globals.css`.
+- Display type uses the platform serif stack (`ui-serif`, Iowan Old Style, Palatino Linotype, Georgia, serif). The UI uses the system sans.
+- Body text is 16px and the lead is 18px. Primary controls are 52px tall, and every touch target is at least 44px.
+- Spacing uses a 4px unit. Motion is limited to short transitions and respects `prefers-reduced-motion`.
+
+### Deviations and open questions for the owner
+
+- **HEIC/HEIF is accepted and stored** after signature verification. **Resolved 11 Oct 2026: approved by the owner** (see Milestone 2.1).
+- **The picker uses `accept="image/*"`.** iOS may hand the browser a JPEG instead of HEIC. This is not verified on a device.
+- **Size and batch limits and the event quota.** **Resolved 11 Oct 2026: approved as provisional MVP defaults** (see Milestone 2.1).
+
+### Pending approval (nothing installed or contracted)
+
+| Need | Candidates | Notes |
+|---|---|---|
+| Private object storage | AWS S3 (ap-southeast-3 Jakarta) or Cloudflare R2 | Account + cost. Driver must use presigned PUT with signed Content-Type/Length and a conditional write (`If-None-Match: *`) so replayed URLs can't overwrite verified objects; HEAD + ranged GET for finalize; presigned GET for host reads; lifecycle rule for abandoned uploads. |
+| S3 client | `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner`, or a small SigV4 module on `node:crypto` | SDK is standard but heavy; hand-rolled SigV4 is ~100 lines but security-sensitive. |
+| Database | ~~PostgreSQL host + `postgres` (porsager) or `pg`~~ | **Done in Milestone 2** (local Docker Postgres + `postgres` 3.4.9, approved 11 Oct 2026). Hosting still undecided. |
+| Couple auth | Email magic link (self-built on Postgres) or a hosted provider | Replaces the shared demo key. |
+| Image derivatives | ~~`sharp` (libvips/libheif) in a worker~~ | **Done in Milestone 2.1** (`sharp` 0.35.5 approved 11 Oct 2026). HEIC previews are *not* possible with it; see below. |
+| Browser E2E | `@playwright/test` (dev only) | QA currently uses a throwaway CDP script outside the repo. |
+| Display font | Self-hosted serif via `next/font/local` | Licence + performance review first. |
+
+### Known gaps (not production-ready)
+
+- The only abuse backstop for `init` is the event quota. There is no per-device rate limit yet, and the host login limiter is in-memory per process.
+- There is no cleanup job for expired pending uploads or orphaned objects.
+- The host gallery loads full originals as thumbnails, which is heavy for real events. (*Fixed in Milestone 2.1.*)
+- There is no Content-Security-Policy header yet, because Next.js inline scripts would need nonces.
+- Device behaviour is untested: iOS Safari, Android Chrome, HEIC, in-app webviews and real weak Wi-Fi. See `docs/qa-matrix.md`.
+
+## Milestone 2: product foundation and couple experience (11 Oct 2026)
+
+**Status:** a locally functional platform with a landing page, couple dashboard, PostgreSQL persistence and the unchanged upload protocol. Original photos still live on the local disk, and dashboard access is still a shared local key. Neither is production-ready.
+
+### Approved by the owner (11 Oct 2026)
+
+- **`postgres` 3.4.9** (porsager) as the PostgreSQL driver. It has no transitive dependencies, and its tagged-template queries are always parameterized. `pg` and an ORM were rejected because they add complexity without a clear benefit at this size.
+- **`uqr` 0.1.3** for server-rendered QR codes (SVG). It has no dependencies.
+- No other packages were added. Migrations use a ~60-line runner (`apps/web/src/server/db/migrations.ts`) instead of a library.
+
+### Accepted for this milestone (reversible)
+
+- **Local infrastructure:**
+  - `compose.yaml` runs `postgres:18-alpine` with the named volume `rukisa_pgdata`, a `pg_isready` healthcheck and `restart: unless-stopped`.
+  - It is bound to **127.0.0.1:5433**, because port 5432 was already taken on the dev machine by another project's Postgres.
+  - An init script creates `rukisa_test`.
+  - The app itself runs on the host and is not containerized.
+- **Migrations:**
+  - Files are `apps/web/db/migrations/NNNN_name.sql`, each applied in its own transaction under an advisory lock.
+  - Each one is recorded in `schema_migrations` with a sha256, so editing an applied file is refused.
+  - Migrations run explicitly with `pnpm db:migrate`, never at app start.
+- **Schema (0001):**
+  - `hosts`: currently only the single `demo_shared_key` principal.
+  - `events`: owner, a unique capture code checked by regex, names, date, WIB/WITA/WIT time zone, optional venue, an `uploads_enabled` switch, an optional open/close window, and `max_photos`.
+  - `media`: the Milestone 1 record fields plus a foreign key to its event. A check constraint makes `verified` imply verified type, bytes and timestamp.
+  - Byte sizes are stored as `integer` (25 MB fits). Timestamps are `timestamptz`, and the event date is a `date`.
+- **Reliability carried over and strengthened:**
+  - Quota checks lock the event row (`SELECT … FOR UPDATE`) before counting and inserting.
+  - Finalize and reject are conditional `UPDATE … WHERE state = 'pending'`, so two app processes cannot double-verify the same upload. The in-process lock is kept.
+  - The upload protocol, client queue and guest UI are unchanged, apart from a new "paused" message.
+- **Event isolation:**
+  - Every dashboard query is scoped by `host_id`.
+  - Media reads go through `/api/host/events/[eventId]/media/[mediaId]`, which checks host, then event, then that the media is verified and belongs to the event.
+  - Anything outside that chain returns 404, and requests without a session get 401.
+  - A guest capture link can only finalize uploads of its own event.
+- **Auth boundary (still demo):**
+  - The shared key now yields a **host-scoped** session (payload v2). Milestone 1 cookies are rejected.
+  - The login and logout route handlers check `Origin`. Server Actions rely on Next's built-in origin check, and every action re-runs `requireHost()`.
+  - The login page and the dashboard strip both say it is local access, not a couple account.
+- **Capture codes:** the names slug plus 8 characters from a 32-letter alphabet (40 random bits). They can be rotated from Settings after a confirmation checkbox, and the old link stops working immediately.
+- **Time zones:** only WIB, WITA and WIT, all fixed offsets, so no tz database is needed. Upload-window inputs are entered in the event's own zone.
+- **Legacy migration:**
+  - `pnpm db:import-legacy [--dry-run]` imports `media.json` into a recreated *Laras & Bima* event that keeps capture code `demo-laras-bima`.
+  - It is idempotent and keeps storage keys, so files are not moved. It reports verified records whose file is missing.
+  - It never deletes the JSON file.
+- **Landing page:** an editorial "journal spread".
+  - With no licensed photography available, the hero is a contact sheet of *described* moments: tonal print frames with frame number, time and caption, labelled "Contoh momen".
+  - The product previews reuse the real guest and dashboard visual language and are labelled "Contoh tampilan".
+  - There are no testimonials, metrics or stock photos.
+  - The footer says Rukisa is in development and not taking real events.
+  - The site stays `noindex`.
+- **Dashboard design:** the same tokens and type as the guest flow.
+  - Serif is used for names and headings, hairlines replace cards, and the guest link sits on a single parchment surface.
+  - Only real counts are shown (verified photos, bytes, last photo, quota use). No analytics are invented.
+- **Error states:**
+  - Dashboard pages and the dashboard layout, where the session check hits the database, have branded, recoverable error boundaries. The guest page and the app root (`global-error`) do too.
+  - Missing originals show "Gambar tidak dapat dimuat" in the gallery, and a "File asli tidak ditemukan" notice with no download on the detail page.
+
+### Deviations and notes
+
+- The PostgreSQL port default is **5433**, not 5432. It can be overridden with `RUKISA_PG_PORT`.
+- `pnpm test` now **requires** Postgres (`pnpm db:up`). Each DB test creates and drops its own schema in `rukisa_test`.
+- In a production build, outage tests log React's minified error #441 in the browser console. That is the expected client-side placeholder for a server-render error, and it is caught by the boundaries above.
+
+### Known limitations (Milestone 2)
+
+- Original photos are still on the local disk (`RUKISA_DATA_DIR`), with no backup or replication. S3/R2 is deferred; the `ObjectStorage` interface, which now includes `stat`, is the seam.
+- One shared host key. There are no couple accounts, co-hosts or recovery, and no per-user event ownership beyond the single demo host.
+- ~~The gallery and detail pages load full originals~~ (*fixed in Milestone 2.1*: thumbnails and previews). Bulk ZIP export doesn't exist yet; downloads are one file at a time.
+- There is no deletion or hiding of photos, no event archive or delete, and no retention policy.
+- Abandoned pending uploads only stop counting after expiry. There is still no cleanup job for their records or orphaned files.
+- The login rate limit is in-memory. There is no per-device upload rate limit and no CSP header.
+- The settings form uses React 19's automatic form reset with echoed values. This was verified in Chromium only.
+- Device testing on real iOS/Android is still pending (see `docs/qa-matrix.md`).
+
+## Milestone 2.1: image processing pipeline (11 Oct 2026)
+
+### Approved by the owner (11 Oct 2026)
+
+- **`sharp` 0.35.5** as a production dependency of `apps/web`, for server-side image processing. It was already in the lockfile as an optional dependency of Next.js, so nothing new was downloaded. No other image libraries, services or infrastructure.
+- **HEIC/HEIF uploads stay accepted** under the existing validation. Originals are preserved byte-for-byte. Previews are generated only where the installed decoder supports the file. Otherwise the verified original is kept, and the host gets a "preview unavailable" state with an authorized original download.
+- **Upload limits are approved as provisional MVP defaults, not commercial limits:**
+  - 25 MB per file.
+  - 10 photos per selection.
+  - 500 verified photos per event. Unexpired pending uploads hold a reservation until they are finalized or expire.
+
+### Upload limits: where they are enforced
+
+- **25 MB per file:** enforced on the server three times: at init, in the signed PUT (exact size), and at finalize (stored size equals the declared size).
+- **Event capacity:**
+  - New events copy `UPLOAD_LIMITS.defaultEventCapacity` (500) into `events.max_photos`, the per-event and per-tier override.
+  - The quota counts verified uploads plus unexpired pending ones under `SELECT … FOR UPDATE` on the event row. A test with 8 concurrent inits against a capacity of 3 confirms it.
+  - Finalize stays idempotent and safe across processes.
+- **10 photos per selection:** enforced by the guest UI only, *by design*. Guests are anonymous and each file is its own request, so the server has no "batch" to count. The per-file size limit and event capacity are the server-side backstops. A per-device rate limit would need a guest session token; that is deferred.
+- **All defaults live in one place,** `apps/web/src/domain/upload-policy.ts`, ready for future tiers.
+
+### HEIC decoding: tested result
+
+Evidence comes from `apps/web/test/fixtures/hevc-1200x800.heic`. It is a real HEVC-coded HEIC (`ftyp heic`, `hvcC` box), made from a synthetic image with Windows' HEIF + HEVC codec extensions.
+
+- The prebuilt `sharp` 0.35.5 bundles libheif 1.23.5 with **only the AV1 (aom) decoder**. `sharp.format.heif.input` lists only `.avif`.
+- It **reads HEIC metadata** (dimensions, `compression: hevc`) but **cannot decode HEVC pixels**. The error is *"Support for this compression format has not been built in: HEVC (a suitable decoder plugin is libde265)"*.
+- The same happens with a 4032×3024 tiled-grid HEIC, the layout iPhones use (checked manually).
+- **Consequence:** every HEVC-coded HEIC/HEIF (all iPhone HEICs) gets `derivatives_status = 'unsupported'`. The original is kept and downloadable, the gallery says "Pratinjau belum didukung", and the detail page explains.
+- AV1-coded HEIF is AVIF, which upload validation already rejects.
+- **To enable HEIC previews:** use a custom libvips/libheif build with libde265, or a separate decoder. That is a new native dependency with HEVC patent and licensing implications. **Not introduced. It needs a decision.**
+
+### Pipeline architecture (accepted, reversible)
+
+- **Atomic hand-off:** finalize marks the photo verified, sets `derivatives_status = 'pending'` and inserts the job in **one transaction**. A crash cannot leave a verified photo without queued work. The guest's success response never waits for processing; in QA, 7 files were verified in about 325–600 ms.
+- **Queue:**
+  - The `jobs` table holds one row per `(kind, subject_id)`, so enqueueing is idempotent.
+  - Claims use `FOR UPDATE SKIP LOCKED`, under a 5-minute lease. Jobs left `running` by a dead worker are reclaimed after the lease.
+  - Transient errors retry with backoff of 10 s, 1 min and 5 min, up to 4 attempts.
+  - Permanent errors stop immediately: an undecodable image (`unsupported` or `corrupt`) or a missing original.
+  - A job reclaimed more often than allowed also stops. That is crash-loop protection.
+- **Worker:**
+  - One job at a time, started in the Next.js server process by `src/instrumentation.ts`, polling every 5 s and nudged right after each finalize.
+  - It is skipped during `next build`. Setting `RUKISA_INLINE_WORKER=false` disables it.
+  - `pnpm media:process` drains due jobs once, for backfills or as an external worker.
+  - There is no Redis, external queue or extra service.
+- **Rendering (`src/server/media/derivatives.ts`):**
+  - The preview is at most 1600 px, rendered from the original in a single decode. The thumbnail is at most 400 px, rendered from the preview.
+  - Both are WebP: it keeps transparency, works in every current browser and is small on weak connections.
+  - EXIF orientation is applied, aspect ratio is kept and nothing is upscaled.
+  - No metadata is copied. EXIF (including GPS), XMP and IPTC are dropped, which tests and QA verify.
+  - Safeguards: `failOn: "error"`, a 200 MP input cap and a 60 s timeout.
+- **Storage:**
+  - Derivatives live under `events/<eventId>/derivatives/<mediaId>/{thumb,preview}.webp` in the same private storage.
+  - The storage driver only lets server-side writes reach derivative keys and signed uploads reach original keys, so an original is never written, replaced or deleted by processing. Derivative writes are atomic (temp file, then rename).
+- **Serving:**
+  - `/api/host/events/[eventId]/media/[mediaId]?v=thumb|preview` goes through the same host → event → verified-media checks. It returns 401 without a session, 404 across events, and 400 for an unknown variant.
+  - Derivatives are cached as `private, max-age=600`. Originals stay `no-store`, and `?download=1` downloads the untouched original.
+- **UI:**
+  - Galleries and the recent-photos strip use thumbnails, with `width`/`height` set. The detail page uses the preview.
+  - Pending, unsupported and failed states are explicit. Failed previews offer "Coba buat ulang pratinjau".
+  - Pages refresh on their own while previews are pending, stopping after about 2 minutes.
+- **Backfill:** migration `0002` queues jobs for every already-verified photo, and the legacy import queues jobs for imported photos.
+
+### Remaining limitations
+
+- **HEIC previews are unavailable** with the approved decoder (see above).
+- One worker per web process, one job at a time. Large events will process sequentially (seconds per photo). Separate or parallel workers come later.
+- Derivatives are not deleted with their photo, because photo deletion does not exist yet. There is no cleanup job for orphaned files or old `done`/`failed` job rows.
+- Previews are WebP only (Safari 14+ / iOS 14+). There is no JPEG fallback.
+- Not tested on real devices or with real iPhone and Android camera files, including their EXIF variants, HDR gain maps and Display-P3 profiles. The P3 → sRGB conversion is sharp's default, not checked visually.
+- **Still explicitly deferred:** S3/R2 object storage, couple accounts, ZIP export, moderation (hide/delete), and a production retention policy.
+
+## Recommendations pending technical validation (NOT approved external commitments)
+
+- PostgreSQL for structured data; private S3-compatible object storage (see table above).
+- Storage provider, payment/auth vendors, DB hosting, upload quotas and file-size defaults.
+- Type pairing beyond license-free fallback fonts, and final wordmark.
+- Final retention policy, deletion/export terms and user-facing privacy language.
+- Proposed public domain `rukisa.id` or `rukisa.com`: availability/registration/trademark status **unverified**.
+
+## Milestone decision rule
+
+Current user instruction overrides this log. Any scope/architecture/palette change beyond the approved direction should be logged with rationale and explicit approval where required. Do not describe blocked or simulated work as production-ready.

@@ -1,0 +1,530 @@
+/* "Journal Page": editorial intro + numbered contact sheet.
+   Mobile: one column, actions in thumb reach, sticky action bar once photos are picked.
+   Desktop: sticky intro on the left, contact sheet on the right. */
+
+.page {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.masthead,
+.layout {
+  width: 100%;
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding-inline: var(--gutter);
+}
+
+.masthead {
+  padding-top: 1.25rem;
+}
+
+.layout {
+  flex: 1;
+  display: grid;
+  align-content: start;
+  gap: 2.5rem;
+  padding-top: 2.25rem;
+}
+
+/* ---------- Intro ---------- */
+
+.intro {
+  display: grid;
+  align-content: start;
+  gap: 1rem;
+}
+
+.eyebrow {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+.names {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: clamp(3rem, 14vw, 4rem);
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--color-heading);
+}
+
+.nameLine {
+  display: block;
+}
+
+.amp {
+  font-style: italic;
+  color: var(--color-text-muted);
+}
+
+.rule {
+  width: 2.5rem;
+  height: 1px;
+  margin-block: 0.5rem 0.25rem;
+  background: var(--color-accent);
+}
+
+.question {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 1.375rem;
+  line-height: 1.3;
+  color: var(--color-heading);
+}
+
+.lead {
+  margin-top: -0.5rem;
+  font-size: 1.125rem;
+}
+
+.actions {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.limit,
+.hint {
+  font-size: 0.9375rem;
+  color: var(--color-text-muted);
+}
+
+.limit {
+  text-align: center;
+}
+
+.closed {
+  margin-top: 0.75rem;
+  padding: 1rem 1.125rem;
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+}
+
+.assurances {
+  margin-top: 0.75rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.assurances li {
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+}
+
+/* Show "Ambil Foto" only where a camera picker is likely (touch devices). */
+.fineOnly {
+  display: none;
+}
+
+@media (pointer: fine) {
+  .coarseOnly {
+    display: none !important;
+  }
+  .fineOnly {
+    display: inline;
+  }
+}
+
+/* ---------- Work area (status + contact sheet) ---------- */
+
+.work {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.page[data-phase="empty"] .work {
+  display: none;
+}
+
+.status {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.statusTitle {
+  font-family: var(--font-display);
+  font-size: 1.75rem;
+  font-weight: 400;
+  line-height: 1.15;
+  color: var(--color-heading);
+}
+
+.statusTitle:focus {
+  outline: none;
+}
+
+.statusDetail {
+  color: var(--color-text-muted);
+}
+
+.notice {
+  display: grid;
+  justify-items: start;
+  gap: 0.25rem;
+  margin-top: 0.5rem;
+  padding: 0.875rem 1rem 0.5rem;
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  font-size: 0.9375rem;
+}
+
+p.notice {
+  padding-bottom: 0.875rem;
+}
+
+.notice :global(.button-quiet) {
+  padding-inline: 0;
+}
+
+.noticeTitle {
+  font-weight: 600;
+  color: var(--color-error);
+}
+
+.noticeList {
+  display: grid;
+  gap: 0.125rem;
+}
+
+.fileName {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* Contact sheet */
+
+.sheet {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem 0.5rem;
+}
+
+.frame {
+  display: grid;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.photo {
+  position: relative;
+  aspect-ratio: 4 / 5;
+  overflow: hidden;
+  border-radius: var(--radius-media);
+  background: var(--color-surface);
+}
+
+.photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: opacity 0.2s var(--ease);
+}
+
+.frame[data-status="queued"] .photo img {
+  opacity: 0.55;
+}
+
+.frame[data-status="failed"] .photo img {
+  opacity: 0.4;
+}
+
+.noPreview {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 0.125rem;
+  text-align: center;
+  color: var(--color-text-muted);
+}
+
+.noPreview span {
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  color: var(--color-heading);
+}
+
+.noPreview small {
+  font-size: 0.75rem;
+}
+
+.number {
+  position: absolute;
+  top: 0.375rem;
+  left: 0.375rem;
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.25rem;
+  background: var(--color-chip);
+  color: var(--color-heading);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.remove span {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 50%;
+  background: var(--color-chip);
+  color: var(--color-heading);
+}
+
+.remove svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.retryOverlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: var(--color-scrim);
+  cursor: pointer;
+}
+
+.retryPill {
+  display: grid;
+  justify-items: center;
+  gap: 0.125rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.625rem;
+  background: var(--rukisa-ivory);
+  color: var(--color-heading);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.retryPill svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.caption {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.25rem;
+  min-height: 1.25rem;
+  font-size: 0.8125rem;
+  line-height: 1.3;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.caption svg {
+  width: 0.9375rem;
+  height: 0.9375rem;
+  flex: none;
+  margin-top: 0.0625rem;
+}
+
+.frame[data-status="done"] .caption {
+  color: var(--color-heading);
+  font-weight: 600;
+}
+
+.frame[data-status="failed"] .caption {
+  color: var(--color-error);
+  font-weight: 600;
+}
+
+.track {
+  height: 2px;
+  overflow: hidden;
+  border-radius: 1px;
+  background: var(--color-border);
+}
+
+.track[data-visible="false"] {
+  visibility: hidden;
+}
+
+.track span {
+  display: block;
+  height: 100%;
+  background: var(--color-heading);
+  transform-origin: left center;
+  transition: transform 0.25s linear;
+}
+
+.frame[data-status="verifying"] .track span {
+  background: var(--color-text-muted);
+}
+
+/* Action bar: pinned to the bottom of the screen on phones (sticky when content scrolls). */
+
+.actionBar {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: auto;
+  margin-inline: calc(var(--gutter) * -1);
+  padding: 0.75rem var(--gutter) calc(0.75rem + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--color-border);
+  background: var(--color-background);
+}
+
+/* Side by side when the labels fit, stacked otherwise. */
+.actionBar > :global(.button) {
+  flex: 1 1 auto;
+  padding-inline: 1rem;
+}
+
+.actionBar > :global(.button-primary) {
+  flex-grow: 2;
+}
+
+.keepOpen {
+  flex: 1 1 100%;
+  display: grid;
+  gap: 0.125rem;
+  min-height: var(--control-height);
+  align-content: center;
+}
+
+.keepOpen span {
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Desktop-only empty contact sheet */
+
+.emptySheet {
+  display: grid;
+  gap: 1rem;
+}
+
+.emptyFrames {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.emptyFrames li {
+  position: relative;
+  aspect-ratio: 4 / 5;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-media);
+  background: rgb(233 225 211 / 0.35);
+}
+
+.emptyFrames span {
+  position: absolute;
+  top: 0.5rem;
+  left: 0.625rem;
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.emptyCaption {
+  max-width: 30rem;
+  color: var(--color-text-muted);
+}
+
+/* ---------- Compact intro on phones once photos are picked ---------- */
+
+@media (max-width: 59.99rem) {
+  .page[data-phase="empty"] .layout {
+    padding-bottom: 2.5rem;
+  }
+  .page:not([data-phase="empty"]) .layout {
+    grid-template-rows: auto 1fr;
+    gap: 1.25rem;
+    padding-top: 1.25rem;
+  }
+  .page:not([data-phase="empty"]) .intro {
+    gap: 0.25rem;
+  }
+  .page:not([data-phase="empty"]) .names {
+    font-size: 1.5rem;
+    letter-spacing: -0.01em;
+  }
+  .page:not([data-phase="empty"]) .nameLine {
+    display: inline;
+  }
+  .page:not([data-phase="empty"]) :is(.eyebrow, .rule, .question, .lead, .assurances, .hint) {
+    display: none;
+  }
+}
+
+@media (min-width: 40rem) {
+  .sheet {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1.25rem 0.75rem;
+  }
+  .actionBar > :global(.button) {
+    flex: 0 0 auto;
+    padding-inline: 1.5rem;
+  }
+}
+
+/* ---------- Desktop ---------- */
+
+@media (min-width: 60rem) {
+  .masthead {
+    padding-top: 2rem;
+  }
+  .layout {
+    grid-template-columns: minmax(20rem, 5fr) minmax(0, 7fr);
+    column-gap: clamp(3rem, 7vw, 7.5rem);
+    padding-top: 4rem;
+    padding-bottom: 4rem;
+  }
+  .intro {
+    position: sticky;
+    top: 2rem;
+  }
+  .names {
+    font-size: clamp(4.25rem, 6.5vw, 6.25rem);
+  }
+  .question {
+    font-size: 1.625rem;
+  }
+  .actions {
+    max-width: 22rem;
+  }
+  .page[data-phase="empty"] .work {
+    display: grid;
+    padding-top: 0.5rem;
+  }
+  .statusTitle {
+    font-size: 2.375rem;
+  }
+  .actionBar {
+    margin-top: 0;
+    margin-inline: 0;
+    padding-inline: 0;
+    padding-bottom: 1.5rem;
+  }
+}
