@@ -26,7 +26,9 @@ export function createJobQueue(sql: Sql, options: { leaseMs?: number } = {}) {
   const leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
 
   return {
-    async claim(workerId: string, now: Date): Promise<Job | null> {
+    /** Claims the next due job, optionally only of the given kinds (a worker lane). */
+    async claim(workerId: string, now: Date, kinds?: readonly string[]): Promise<Job | null> {
+      if (kinds?.length === 0) return null;
       await sql`
         update jobs set state = 'queued', locked_at = null, locked_by = null,
           last_error = coalesce(last_error, 'worker lease expired'), updated_at = ${now}
@@ -36,12 +38,29 @@ export function createJobQueue(sql: Sql, options: { leaseMs?: number } = {}) {
           updated_at = ${now}
         where id = (
           select id from jobs
-          where state = 'queued' and run_after <= ${now}
+          where state = 'queued' and run_after <= ${now} ${kinds ? sql`and kind in ${sql(kinds)}` : sql``}
           order by run_after, id
           limit 1
           for update skip locked)
         returning id, kind, subject_id, attempts, max_attempts`;
       return row ? toJob(row) : null;
+    },
+
+    /** Renews the lease of a long job. False when the lease was lost (another worker reclaimed it). */
+    async heartbeat(job: Job, workerId: string, now: Date): Promise<boolean> {
+      const rows = await sql`
+        update jobs set locked_at = ${now}, updated_at = ${now}
+        where id = ${job.id} and state = 'running' and locked_by = ${workerId}
+        returning id`;
+      return rows.length > 0;
+    },
+
+    /** Puts a job back without consuming an attempt (e.g. waiting for a free export slot). */
+    async defer(job: Job, workerId: string, runAfter: Date, now: Date): Promise<void> {
+      await sql`
+        update jobs set state = 'queued', attempts = greatest(attempts - 1, 0), run_after = ${runAfter},
+          locked_at = null, locked_by = null, updated_at = ${now}
+        where id = ${job.id} and state = 'running' and locked_by = ${workerId}`;
     },
 
     // The `locked_by` guard turns late writes from a worker whose lease expired into no-ops.

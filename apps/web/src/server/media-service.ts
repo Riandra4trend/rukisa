@@ -62,6 +62,8 @@ export function createMediaService(deps: {
   storage: ObjectStorage;
   now?: () => Date;
   newId?: () => string;
+  /** Runs right after deletion is accepted (e.g. invalidating ZIP exports that contain the photos). */
+  onDeletionAccepted?: (mediaIds: string[], at: Date) => Promise<unknown>;
 }) {
   const now = deps.now ?? (() => new Date());
   const newId = deps.newId ?? randomUUID;
@@ -229,6 +231,8 @@ export function createMediaService(deps: {
         const result = await deps.repo.requestDeletion(eventId, ids, at);
         succeeded = result.accepted;
         skipped = result.alreadyDeleting.map((id) => ({ id, reason: "already_deleting" as const }));
+        // The cleanup job repeats this durably, so a crash right here cannot leave a stale export.
+        if (succeeded.length > 0) await deps.onDeletionAccepted?.(succeeded, at);
         break;
       }
     }

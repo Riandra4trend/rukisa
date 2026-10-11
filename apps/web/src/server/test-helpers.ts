@@ -44,6 +44,14 @@ export async function testDatabase(t: TestContext): Promise<Sql> {
   return sql;
 }
 
+/** A new pool on the same schema as `sql`: proves data was committed, not just cached in a connection. */
+export function reopenTestDatabase(t: TestContext, sql: Sql): Sql {
+  const schema = (sql.options.connection as { search_path: string }).search_path;
+  const reopened = createSql(TEST_DATABASE_URL, { max: 1, connection: { search_path: schema } });
+  t.after(() => reopened.end());
+  return reopened;
+}
+
 /** Inserts an event owned by the demo host, then applies column overrides directly. */
 export async function createTestEvent(
   sql: Sql,

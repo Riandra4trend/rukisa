@@ -223,7 +223,7 @@ test("processing and deletion race: previews finishing after deletion are not re
   });
   const id = await upload();
   const job = { id: "race", kind: "media.derivatives", subjectId: id, attempts: 1, maxAttempts: 4 };
-  const rendering = derivatives.run(job); // passed the 'verified' check, now blocked in render
+  const rendering = derivatives.run(job, { heartbeat: async () => {} }); // passed the 'verified' check, now blocked in render
 
   await media.applyBulk(event.id, "delete", [id]);
   await worker.drain(); // cleanup: the derivatives job row is not 'running' (manual run), so it proceeds

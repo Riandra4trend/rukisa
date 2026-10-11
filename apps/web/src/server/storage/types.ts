@@ -26,10 +26,21 @@ export type ObjectStorage = {
   stat(key: string): Promise<{ size: number } | null>;
   /** Server-side write of a generated derivative (S3: PutObject). Never used for originals. */
   put(key: string, body: Uint8Array, contentType: string): Promise<void>;
+  /**
+   * Moves a finished local file (an export archive) into storage under an export key, replacing
+   * any previous object. S3: multipart upload from the file, then the local file is removed.
+   */
+  putFile(key: string, sourcePath: string, contentType: string): Promise<void>;
   /** Whole object into memory (originals are capped at 25 MB). S3: GetObject. */
   readAll(key: string): Promise<Buffer | null>;
   /** All valid object keys under a prefix (reconciliation only). S3: ListObjectsV2. */
   list(prefix: string): Promise<string[]>;
   delete(key: string): Promise<void>;
-  openRead(key: string): Promise<{ body: ReadableStream<Uint8Array>; size: number } | null>;
+  /**
+   * Streams an object, or the inclusive byte range [start, end] of it (S3: ranged GetObject).
+   * `size` is always the full object size.
+   */
+  openRead(key: string, range?: ByteRange): Promise<{ body: ReadableStream<Uint8Array>; size: number } | null>;
 };
+
+export type ByteRange = { start: number; end: number };

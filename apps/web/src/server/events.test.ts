@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { createEventRepository } from "./events.ts";
 import { createHostRepository } from "./hosts.ts";
-import { testDatabase } from "./test-helpers.ts";
+import { reopenTestDatabase, testDatabase } from "./test-helpers.ts";
 
 const details = {
   partnerOne: "Ayu Lestari",
@@ -38,20 +38,10 @@ test("events persist across connections (new pool sees committed data)", async (
   const event = await createEventRepository(sql).create(hostId, details);
   await sql.end();
 
-  const reopened = await testDatabaseReopen(t, sql);
+  const reopened = reopenTestDatabase(t, sql);
   const found = await createEventRepository(reopened).findForHost(hostId, event.id);
   assert.equal(found?.partnerNames[0], "Ayu Lestari");
 });
-
-/** Re-opens a pool against the same schema as `sql` (same options). */
-async function testDatabaseReopen(t: Parameters<typeof testDatabase>[0], sql: Awaited<ReturnType<typeof testDatabase>>) {
-  const { createSql } = await import("./db/client.ts");
-  const url = process.env.TEST_DATABASE_URL ?? "postgres://rukisa:rukisa_local_dev@127.0.0.1:5433/rukisa_test";
-  const schema = (sql.options.connection as { search_path: string }).search_path;
-  const reopened = createSql(url, { max: 1, connection: { search_path: schema } });
-  t.after(() => reopened.end());
-  return reopened;
-}
 
 test("another host can neither read nor change an event", async (t) => {
   const sql = await testDatabase(t);

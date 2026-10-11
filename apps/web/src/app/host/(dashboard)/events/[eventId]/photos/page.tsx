@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import styles from "@/features/host/dashboard.module.css";
+import { ExportPanel } from "@/features/host/ExportPanel";
 import { GalleryManager, type GalleryTile } from "@/features/host/GalleryManager";
 import { GalleryNotices } from "@/features/host/GalleryNotices";
 import { RefreshWhilePending } from "@/features/host/RefreshWhilePending";
@@ -25,15 +26,22 @@ const EMPTY_FILTER: Record<Exclude<GalleryFilter, "all">, { title: string; body:
   },
 };
 
-type Props = { params: Promise<{ eventId: string }>; searchParams: Promise<{ page?: string; filter?: string }> };
+type Props = {
+  params: Promise<{ eventId: string }>;
+  searchParams: Promise<{ page?: string; filter?: string; arsip?: string }>;
+};
 
 export default async function PhotosPage({ params, searchParams }: Props) {
   const { event } = await requireHostEvent((await params).eventId);
-  const { media } = getApp();
+  const { config, media, exports } = getApp();
   const query = await searchParams;
   const filter: GalleryFilter = query.filter && Object.hasOwn(FILTERS, query.filter) ? (query.filter as GalleryFilter) : "all";
 
-  const [counts, stats] = await Promise.all([media.galleryCounts(event.id), media.stats(event.id)]);
+  const [counts, stats, exportOptions] = await Promise.all([
+    media.galleryCounts(event.id),
+    media.stats(event.id),
+    exports.options(event.id),
+  ]);
   const totalInFilter = counts[filter];
   const pages = Math.max(1, Math.ceil(totalInFilter / PAGE_SIZE));
   const requested = Number(query.page ?? "1");
@@ -73,6 +81,15 @@ export default async function PhotosPage({ params, searchParams }: Props) {
         <p className={`${styles.muted} ${styles.headHint}`}>Terbaru di atas. Hanya terlihat oleh kalian.</p>
       </div>
 
+      {(counts.all > 0 || exportOptions.some((option) => option.latest)) && (
+        <ExportPanel
+          eventId={event.id}
+          timeZone={event.timeZone}
+          ttlHours={Math.round(config.exports.ttlMs / 3_600_000)}
+          initial={exportOptions}
+          unavailableNotice={query.arsip === "tidak-tersedia"}
+        />
+      )}
       <GalleryNotices eventId={event.id} counts={counts} />
       <RefreshWhilePending pending={backgroundWork} label={counts.previewsPending ? undefined : ""} />
 

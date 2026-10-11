@@ -62,6 +62,16 @@ export function StarIcon({ filled = false }: { filled?: boolean }) {
   );
 }
 
+export function DownloadIcon() {
+  return (
+    <Icon strokeWidth={1.8}>
+      <path d="M12 4v11" />
+      <path d="m7.5 10.5 4.5 4.5 4.5-4.5" />
+      <path d="M5 19.5h14" />
+    </Icon>
+  );
+}
+
 export function CloseIcon() {
   return (
     <Icon strokeWidth={2}>

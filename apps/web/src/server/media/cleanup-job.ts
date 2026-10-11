@@ -16,6 +16,8 @@ export function createCleanupHandler(deps: {
   storage: ObjectStorage;
   now?: () => Date;
   leaseMs?: number;
+  /** Runs before files are removed (e.g. invalidating ZIP exports that contain the photo). */
+  beforeDelete?: (mediaId: string, at: Date) => Promise<unknown>;
 }): JobHandler {
   const now = deps.now ?? (() => new Date());
   const leaseMs = deps.leaseMs ?? DEFAULT_LEASE_MS;
@@ -30,6 +32,7 @@ export function createCleanupHandler(deps: {
       if (await deps.repo.isJobRunning(DERIVATIVES_JOB, media.id, new Date(now().getTime() - leaseMs))) {
         throw new Error("Preview processing still running for this photo; cleanup will retry");
       }
+      await deps.beforeDelete?.(media.id, now());
 
       const keys = [
         ...new Set([

@@ -57,6 +57,22 @@ In the dashboard's **Foto** tab you can favourite and hide photos, and **permane
 - **Deletion cannot be undone.** Photos disappear immediately. The original and its previews are then removed from storage by a background job, and the dashboard only reports them as permanently deleted once that removal has been verified. If storage refuses, for example because a file is locked, the dashboard shows a retry.
 - `pnpm media:reconcile` reports orphaned files, such as previews of deleted photos, stale temp files, or originals without a database record. `pnpm media:reconcile --apply` removes the safe ones. Originals without a record are never removed automatically.
 
+### Downloading originals (ZIP)
+
+**Unduh foto asli** at the top of the **Foto** tab prepares a ZIP of **all photos** (hidden ones included) or of **favorites**.
+
+- The archive holds the originals exactly as uploaded: no conversion, no resizing, no recompression (HEIC stays HEIC), plus `SHA256SUMS.txt` for checking them.
+- It is built in the background by the export worker, never inside a request. The dashboard shows real progress, then a download button and the expiry time.
+- Each ready archive can be downloaded for 24 hours (`RUKISA_EXPORT_TTL_HOURS`), then it is deleted. Deleting a photo cancels and deletes every archive that contains it.
+- If an original is missing or no longer matches its upload checksum, the export **fails with a reason** instead of producing an incomplete archive.
+- An archive temporarily takes as much disk as the originals inside it. A build only starts when the estimated size plus `RUKISA_EXPORT_RESERVE_MB` is free.
+
+To check an extracted archive, run this inside its folder. macOS/Linux: `shasum -a 256 -c SHA256SUMS.txt`. Windows PowerShell:
+
+```powershell
+Get-Content SHA256SUMS.txt | % { $h, $n = $_ -split '  ', 2; if ((Get-FileHash -LiteralPath $n).Hash -ne $h) { "MISMATCH: $n" } }
+```
+
 ### Checks
 
 ```sh
@@ -88,7 +104,10 @@ The first start also creates the `rukisa_test` database used by automated tests.
 | `RUKISA_DATA_DIR` | no | Local originals; default `apps/web/.data` (git-ignored, outside `public/`). |
 | `RUKISA_STORAGE_DRIVER` | no (`local`) | `s3` is deferred. |
 | `RUKISA_DEMO_EVENT_CODE` | no | Used only by the legacy import. |
-| `RUKISA_INLINE_WORKER` | no (`true`) | `false` stops the in-process preview worker (use `pnpm media:process` instead). |
+| `RUKISA_INLINE_WORKER` | no (`true`) | `false` stops the in-process workers (previews, cleanup, exports); use `pnpm media:process` instead. |
+| `RUKISA_EXPORT_TTL_HOURS` | no (`24`) | How long a ready ZIP stays downloadable. |
+| `RUKISA_EXPORT_RESERVE_MB` | no (`1024`) | Free disk that must remain after the estimated archive size. |
+| `RUKISA_EXPORT_MAX_CONCURRENT` | no (`1`) | Archives built at the same time, across processes. |
 | `RUKISA_DEV_ORIGINS` | no | LAN hosts for phone testing in dev. |
 
 ## Structure
@@ -96,7 +115,7 @@ The first start also creates the `rukisa_test` database used by automated tests.
 ```text
 compose.yaml                 PostgreSQL 18 (dev only)
 apps/web/
-  db/migrations/             versioned SQL (0001_initial, 0002_media_derivatives, 0003_gallery_management)
+  db/migrations/             versioned SQL (0001_initial … 0004_exports)
   scripts/                   migrate.ts, import-legacy-media.ts, process-media.ts, reconcile-storage.ts
   public/heic-probe.heic     synthetic file used to ask a browser whether it can display HEIC
   test/fixtures/             real HEVC HEIC test file (+ how it was made)
@@ -108,5 +127,6 @@ apps/web/
   src/server/                config, Postgres repositories, media service, storage driver, host auth
   src/server/jobs/           Postgres job queue + worker
   src/server/media/          derivative rendering (sharp) + job handler
-  src/instrumentation.ts     starts the in-process worker
+  src/server/exports/        ZIP export: names, streaming writer (yazl), jobs, repository, download service
+  src/instrumentation.ts     starts the in-process workers (media lane + export lane)
 ```

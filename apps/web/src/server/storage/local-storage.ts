@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, open, readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, open, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { SIGNATURE_BYTES } from "../../domain/media-signature.ts";
 import type { UploadErrorCode } from "../../domain/errors.ts";
 import { sign, verifySignature } from "../signing.ts";
-import type { ObjectStorage, StoredObject, UploadTarget } from "./types.ts";
+import type { ByteRange, ObjectStorage, StoredObject, UploadTarget } from "./types.ts";
 
 /**
  * DEMO driver: keeps originals on this machine's disk under <dataDir>/objects.
@@ -22,9 +22,11 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const ORIGINAL_KEY = new RegExp(`^events/[a-z0-9-]{1,64}/originals/${UUID}$`);
 /** Server-generated display copies: may be regenerated (idempotent jobs). */
 const DERIVATIVE_KEY = new RegExp(`^events/[a-z0-9-]{1,64}/derivatives/${UUID}/(thumb|preview)\\.webp$`);
+/** ZIP exports of originals: temporary, outside `events/`, so they never mix with photos. */
+export const EXPORT_KEY = new RegExp(`^exports/[a-z0-9-]{1,64}/${UUID}\\.zip$`);
 
 export function isValidObjectKey(key: string): boolean {
-  return ORIGINAL_KEY.test(key) || DERIVATIVE_KEY.test(key);
+  return ORIGINAL_KEY.test(key) || DERIVATIVE_KEY.test(key) || EXPORT_KEY.test(key);
 }
 
 export type ReceiveUploadInput = {
@@ -204,6 +206,27 @@ export function createLocalStorage(options: { rootDir: string; secret: string })
     }
   }
 
+  /** Export archives only. Same filesystem: an atomic rename; otherwise copy to a temp file, then rename. */
+  async function putFile(key: string, sourcePath: string): Promise<void> {
+    if (!EXPORT_KEY.test(key)) throw new Error("Only export keys can be written from a file");
+    const filePath = objectPath(key);
+    await mkdir(path.dirname(filePath), { recursive: true });
+    try {
+      await rename(sourcePath, filePath);
+      return;
+    } catch (error) {
+      if (!isErrno(error, "EXDEV")) throw error;
+    }
+    const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      await copyFile(sourcePath, tempPath);
+      await rename(tempPath, filePath);
+      await rm(sourcePath, { force: true });
+    } finally {
+      await rm(tempPath, { force: true });
+    }
+  }
+
   async function readAll(key: string): Promise<Buffer | null> {
     try {
       return await readFile(objectPath(key));
@@ -268,12 +291,13 @@ export function createLocalStorage(options: { rootDir: string; secret: string })
     await rm(`${filePath}.part`, { force: true });
   }
 
-  async function openRead(key: string): Promise<{ body: ReadableStream<Uint8Array>; size: number } | null> {
+  async function openRead(key: string, range?: ByteRange): Promise<{ body: ReadableStream<Uint8Array>; size: number } | null> {
     const filePath = objectPath(key);
     try {
       const { size } = await stat(filePath);
+      if (range && (range.start < 0 || range.end < range.start || range.end >= size)) throw new RangeError("Invalid byte range");
       // Node's web stream type differs nominally from the DOM lib type used by Response.
-      const body = Readable.toWeb(createReadStream(filePath)) as unknown as ReadableStream<Uint8Array>;
+      const body = Readable.toWeb(createReadStream(filePath, range)) as unknown as ReadableStream<Uint8Array>;
       return { body, size };
     } catch (error) {
       if (isErrno(error, "ENOENT")) return null;
@@ -288,6 +312,7 @@ export function createLocalStorage(options: { rootDir: string; secret: string })
     inspect,
     stat: statObject,
     put,
+    putFile,
     readAll,
     list,
     listTemporary,

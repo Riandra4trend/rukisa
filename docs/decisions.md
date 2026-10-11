@@ -331,6 +331,120 @@ Hidden photos stay `verified`, so hosts still see them. **Guest-visible reads mu
 - Deleted tombstones and old `done` job rows accumulate. There's no pruning yet, and the volume is small at MVP scale.
 - Not tested on real touch devices or with screen readers; keyboard and focus were checked in Chromium only.
 
+## Milestone 2.3: original photo export and device QA (11 Oct 2026)
+
+**Status:** couples can download ZIP archives of their original photos (all photos, or favorites), built in the background by the existing PostgreSQL job system and served only to the authorized host. Verified with automated tests and a local browser run. **Not tested on physical phones** (see `docs/qa-matrix.md`). Not production-ready: local demo storage, shared-key host access.
+
+### Approved by the owner (11 Oct 2026)
+
+- **`yazl` 3.3.1** (runtime) and **`@types/yazl` 3.3.1** (dev), for streaming ZIP generation only.
+  - Compatibility: pure JavaScript, one dependency (`buffer-crc32`), no native build. Works on Node 22.19 (tests and production build pass).
+  - Why: Node has no ZIP writer. yazl streams entries from disk without buffering whole files, supports STORE mode and writes ZIP64 automatically.
+- Nothing else was added: no new services, no Redis, no extra worker processes.
+
+### What an archive contains
+
+| Option | Photos |
+|---|---|
+| Semua foto (`all`) | Every `verified` photo of the event, **hidden ones included** |
+| Favorit (`favorites`) | Every `verified` favourite, hidden ones included |
+
+- Never included: pending, rejected, deleting or deleted photos, or photos of another event. Every query is scoped by `event_id`.
+- **Snapshot:** the photo list is fixed when the build starts (`export_items`). Uploads after that are not added; the dashboard says "Ada perubahan foto sejak arsip ini disiapkan" and offers **Siapkan ulang**.
+- **Format:**
+  - STORE (no compression), original bytes unchanged, HEIC stays HEIC. No conversion, resizing or EXIF edits.
+  - ZIP64 when needed (yazl decides per entry and for the directory).
+  - One root folder, e.g. `Laras & Bima - Semua foto/`, so extraction never scatters files.
+  - Entries are named `0001_IMG_1234.HEIC` in upload order. The sequence prefix keeps duplicates from different phones distinct; a case-insensitive check adds ` (2)` if anything still collides.
+  - `SHA256SUMS.txt` lists every original's checksum. It works with `shasum -a 256 -c` / `sha256sum -c`; the README has a PowerShell equivalent. Both were checked against a real archive.
+  - Entry time = when the upload was verified. Capture time isn't parsed.
+  - Download name: `Rukisa_Laras-Bima_semua-foto_<wedding date>.zip` (ASCII).
+- **Names are ASCII-only (decision from QA evidence).**
+  - Windows `tar` (bsdtar) **skipped** entries whose names contain characters outside the system code page (emoji, CJK), even with the ZIP UTF-8 flag set. `Expand-Archive` extracted them.
+  - A silently skipped photo is exactly what an export must not allow. So accents are folded ("Éléonore" → "Eleonore"), other characters become `_`, and a name with nothing readable left becomes `foto`.
+  - Path separators, `..`, control characters, Windows-reserved characters and names are neutralised; base names are capped at 80 characters.
+  - The extension follows the **verified** type: a HEIC uploaded as `x.jpg` is exported as `x.heic`.
+
+### Integrity: never a silently incomplete archive
+
+1. Before writing, every original is `stat`ed against its verified size. If any is missing → export `failed` with `missing_originals` (the dashboard names the problem and offers **Coba lagi**).
+2. While streaming, each original is hashed and checked against the size and SHA-256 recorded at upload. Any mismatch aborts the whole archive → `failed` with `corrupted_original`. Legacy rows without a checksum are size-checked only.
+3. After writing, the file size must equal yazl's calculated size. After moving it into storage it is `stat`ed again.
+4. Any failure removes the partial file. Nothing is marked `ready` unless all of the above passed.
+
+### Jobs, concurrency and recovery (existing PostgreSQL job system)
+
+- New job kinds `export.build` and `export.cleanup` (migration `0004`). The `exports` table stores state, real progress (`processed_count` of `photo_count`), sizes, failure reason and timestamps.
+- **Export lane.** The web process now runs two workers on the same queue: the media lane (previews, deletion cleanup, export cleanup, housekeeping) and the export lane (`export.build`). Each runs one job at a time.
+  - A long ZIP build never delays guests' previews.
+  - Workers now claim only the job kinds they have handlers for (before, any kind).
+- **Concurrency limit:** at most `RUKISA_EXPORT_MAX_CONCURRENT` (default 1) builds across all processes. It is checked under a PostgreSQL advisory lock and counts only builds with a live heartbeat. A build that finds no free slot is **deferred 30 s without using a retry attempt** and shows "Menunggu giliran…".
+- **Long jobs:** the build renews its job lease every 15 s, so the 5-minute lease doesn't expire mid-build.
+  - If the worker dies, the lease expires, another worker reclaims the job, removes the partial file, re-snapshots and rebuilds from scratch.
+  - Transient errors retry after 10 s, 1 min and 5 min, up to 4 attempts, then the export is `failed` (`error`).
+  - Progress restarts from 0 on a retry. It is shown as it is.
+- **Idempotent requests:** a partial unique index allows only one queued/processing export per event and scope, so repeated clicks return it. A ready, unexpired archive whose photos still exactly match the current set is reused instead of rebuilt. "Coba lagi" after a failure creates a new export.
+- **Disk check:** before writing, the estimated archive size (an upper bound, tested) plus `RUKISA_EXPORT_RESERVE_MB` (default 1 GB) must be free on the temp disk, checked with `fs.statfs`. Otherwise → `failed` with `insufficient_space` before anything is written.
+- Archives are written to `<data dir>/tmp/exports/<id>.zip.part`, then moved into storage with `storage.putFile`. That is a rename on the same disk; an S3 driver would do a multipart upload.
+
+### Storage, download and expiry
+
+- **Key:** `exports/<eventId>/<exportId>.zip`, outside `events/`. The local driver only lets `putFile` write export keys. Export cleanup refuses any key that isn't an export key, so it can never touch an original or a preview.
+- **Download:** `GET /api/host/events/[eventId]/exports/[exportId]/download`, a protected endpoint. **Every request, including each resumed byte range, re-checks:** the host session (401), event ownership (404), state `ready`, not expired, and no photo inside deleted (410).
+  - `Cache-Control: private, no-store`.
+  - Single byte ranges with `If-Range`, so interrupted mobile downloads can resume.
+  - No storage keys or filesystem paths in any response.
+  - A stale link opened in the browser goes back to the gallery with "Arsip yang ingin diunduh sudah tidak tersedia".
+  - Short-lived *signed* download URLs are left for the S3 driver (presigned GET). Locally, the session-protected endpoint is the boundary.
+- **Expiry:** 24 hours by default (`RUKISA_EXPORT_TTL_HOURS`).
+  - A periodic task (every 5 min, media lane) marks due archives `expired` and queues `export.cleanup`, which deletes the archive, re-`stat`s it and records `archive_deleted_at`.
+  - The dashboard and the download route treat a past-expiry archive as expired immediately, even before the task runs.
+  - When a newer archive of the same option becomes ready, the older one is expired and deleted.
+- **Deleted photos never remain downloadable:**
+  1. Bulk delete invalidates every export containing the photos at once.
+  2. The `media.cleanup` job does it again before removing files. That copy is durable, in case the process died between the two.
+  3. Finalize refuses to publish if any snapshot photo is no longer verified.
+  4. The download route re-checks on every request.
+  - The snapshot reads photo rows `FOR SHARE`, so a concurrent deletion either excludes the photo or sees the snapshot and invalidates it.
+  - Invalidated archives are deleted by `export.cleanup`.
+
+### Dashboard UX
+
+- "Unduh foto asli" is a disclosure at the top of the **Foto** tab. It is collapsed until there is something to show, so the gallery stays first on phones. It opens automatically while an archive is being prepared, ready or failed.
+- Each option shows its photo count and size ("termasuk yang disembunyikan" for all photos) and one state:
+
+  | State | What the host sees |
+  |---|---|
+  | Waiting | "Menunggu giliran…" |
+  | Building | "Menyiapkan k dari n foto…" with a progress bar |
+  | Ready | Size, expiry in the event's time zone, and **Unduh ZIP** |
+  | Failed | The reason in plain Indonesian, with **Coba lagi** |
+  | Expired / cancelled | Explained, with **Siapkan lagi** |
+
+- Empty states: no panel for an empty gallery; "Belum ada foto favorit…" with no button.
+- While a build is active the panel polls only its own status API every 2.5 s (not the whole page) and stops after 5 minutes without change.
+- A short tip about Wi-Fi and the phone's Files app is included. That copy is untested on devices.
+
+### Test evidence (11 Oct 2026)
+
+- `pnpm test`: **94 of 94 passed** (20 new export, ZIP and storage cases, listed in `docs/qa-matrix.md`). `pnpm typecheck`, `pnpm lint` and `pnpm build` are clean.
+- **Browser run:** a headless Chromium production build passed **53 of 53 checks**, with no console errors. Downloaded archives were extracted with Windows `tar` and `Expand-Archive`, and all 25 + 4 originals were byte-identical to storage and to the upload checksums.
+- **ZIP64:**
+  - Forced-ZIP64 archives from the app's writer were extracted byte-identically by both Windows tools.
+  - **A real 4.30 GiB archive** (176 generated, unique 25 MiB entries, the realistic shape of a full event) was written by `writeZip` in 21 s (207 MiB/s) with the process at **95 MiB RSS**, and the size estimate held as an upper bound.
+  - Every byte of it was verified by two independent readers without extracting to disk: bsdtar 3.8.8 (libarchive) streamed all entries to a matching SHA-256, and .NET `System.IO.Compression.ZipFile` hashed 176/176 entries identical, including those past the 4 GiB offset.
+  - The file was deleted afterwards.
+
+### Known limitations
+
+- The > 4 GiB archive test used generated streams written to a local SSD. A full-size export from real photo files through the job, the dashboard and a phone download was not run (disk space). Download speed and stability for multi-GB files on mobile networks are untested.
+- An archive temporarily doubles the disk used by the photos inside it, until it expires (24 h) or is superseded. A full event (500 × 25 MB) needs about 12.5 GB free plus the reserve.
+- Progress counts photos, not bytes. A retried build restarts its count. Nobody is notified when an archive is ready: the host must keep the page open or come back.
+- One host per event and the shared demo key: no per-person download audit.
+- `pnpm media:reconcile` doesn't scan `exports/`. Cleanup jobs and the temp-file removal at the start of each build cover the normal paths.
+- Export history rows and `done` jobs accumulate (small at MVP scale).
+- Not tested on any physical phone, tablet or screen reader. Mobile was emulated in Chromium at 375 px only.
+
 ## Recommendations pending technical validation (NOT approved external commitments)
 
 - PostgreSQL for structured data; private S3-compatible object storage (see table above).

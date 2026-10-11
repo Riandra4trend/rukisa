@@ -12,8 +12,31 @@ export class PermanentJobError extends Error {
   }
 }
 
+/** Thrown by handlers that cannot start yet (e.g. no free slot): re-queued without using an attempt. */
+export class DeferJobError extends Error {
+  readonly delayMs: number;
+  constructor(delayMs: number, message: string) {
+    super(message);
+    this.name = "DeferJobError";
+    this.delayMs = delayMs;
+  }
+}
+
+/** Thrown from `heartbeat()` when another worker reclaimed the job: stop without touching it. */
+export class LeaseLostError extends Error {
+  constructor() {
+    super("Job lease lost to another worker");
+    this.name = "LeaseLostError";
+  }
+}
+
+export type JobContext = {
+  /** Renews the lease of a long-running job; throws LeaseLostError when it was reclaimed. */
+  heartbeat(): Promise<void>;
+};
+
 export type JobHandler = {
-  run(job: Job): Promise<void>;
+  run(job: Job, context: JobContext): Promise<void>;
   /** Called once when the job is given up (permanent error or attempts exhausted). */
   onGiveUp(job: Job, error: unknown): Promise<void>;
 };
@@ -25,15 +48,17 @@ function describe(error: unknown): string {
   return (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).slice(0, 500);
 }
 
-/**
- * Single-concurrency worker: CPU-heavy image work runs one job at a time so it never
- * starves request handling in the same process.
- */
 /** Housekeeping run by a started worker on a fixed cadence (e.g. expiring abandoned uploads). */
 export type PeriodicTask = { name: string; everyMs: number; run(now: Date): Promise<unknown> };
 
+/**
+ * Single-concurrency worker: CPU-heavy image work runs one job at a time so it never
+ * starves request handling in the same process. A process may run one worker per lane
+ * (media jobs; export builds), each still one job at a time.
+ */
 export function createWorker(options: {
   queue: JobQueue;
+  /** Kinds this worker runs. It claims only these, so separate workers form separate lanes. */
   handlers: Record<string, JobHandler>;
   periodic?: PeriodicTask[];
   workerId?: string;
@@ -54,20 +79,31 @@ export function createWorker(options: {
   let timer: ReturnType<typeof setInterval> | undefined;
   let lastLoggedError = "";
 
+  const kinds = Object.keys(handlers);
+
   /** Claims and runs one due job. False when nothing is due. */
   async function processOne(): Promise<boolean> {
-    const job = await queue.claim(workerId, now());
+    const job = await queue.claim(workerId, now(), kinds);
     if (!job) return false;
     const handler = handlers[job.kind];
+    const context: JobContext = {
+      async heartbeat() {
+        if (!(await queue.heartbeat(job, workerId, now()))) throw new LeaseLostError();
+      },
+    };
     try {
       if (!handler) throw new PermanentJobError("unknown_kind", `No handler for job kind ${job.kind}`);
       // Reclaimed after crashes more times than allowed: stop instead of crash-looping.
       if (job.attempts > job.maxAttempts) throw new PermanentJobError("attempts_exhausted", "Worker stopped mid-job too often");
-      await handler.run(job);
+      await handler.run(job, context);
       await queue.complete(job, workerId, now());
     } catch (error) {
       const message = describe(error);
-      if (error instanceof PermanentJobError || job.attempts >= job.maxAttempts) {
+      if (error instanceof LeaseLostError) {
+        log.warn(`[jobs] ${job.kind} ${job.subjectId}: ${message}`);
+      } else if (error instanceof DeferJobError) {
+        await queue.defer(job, workerId, new Date(now().getTime() + error.delayMs), now());
+      } else if (error instanceof PermanentJobError || job.attempts >= job.maxAttempts) {
         await handler?.onGiveUp(job, error);
         await queue.fail(job, workerId, message, now());
         log.warn(`[jobs] ${job.kind} ${job.subjectId} gave up after ${job.attempts} attempt(s): ${message}`);

@@ -93,6 +93,29 @@ test("listing returns valid keys only; leftover temp files are listed and remova
   assert.ok(await storage.stat(KEY), "the original is untouched");
 });
 
+test("export archives: moved in from a file under exports/ only, readable by byte range", async (t) => {
+  const { root, storage, target } = await setup(t);
+  await putToTarget(storage, target, JPEG_BYTES, { now });
+  const exportKey = "exports/evt-test/1d2c3b4a-5e6f-4a7b-8c9d-0e1f2a3b4c5d.zip";
+  const source = path.join(root, "archive.zip.part");
+  await writeFile(source, "0123456789");
+
+  await assert.rejects(storage.putFile(KEY, source, "application/zip"), /Only export keys/, "never overwrites an original");
+  await assert.rejects(storage.put(exportKey, new Uint8Array([1]), "application/zip"));
+  await storage.putFile(exportKey, source, "application/zip");
+  await assert.rejects(readFile(source), "moved, not copied");
+  assert.deepEqual(await storage.list("exports/"), [exportKey]);
+  assert.deepEqual(await storage.list("events/"), [KEY], "exports never mix with photos");
+
+  const range = await storage.openRead(exportKey, { start: 2, end: 5 });
+  assert.equal(range?.size, 10);
+  assert.equal(await new Response(range!.body).text(), "2345");
+  await assert.rejects(storage.openRead(exportKey, { start: 5, end: 10 }), RangeError);
+  await storage.delete(exportKey);
+  assert.equal(await storage.stat(exportKey), null);
+  assert.ok(await storage.stat(KEY));
+});
+
 test("wrong content type and invalid keys are refused", async (t) => {
   const { storage, target } = await setup(t);
   assert.equal((await putToTarget(storage, target, JPEG_BYTES, { now, contentType: "text/html" })).ok, false);

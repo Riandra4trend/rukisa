@@ -14,7 +14,7 @@ test("migrations are recorded once and re-running is a no-op", async (t) => {
     select table_name, table_type from information_schema.tables where table_schema = current_schema() order by 1`;
   assert.deepEqual(
     relations.filter((r) => r.table_type === "BASE TABLE").map((r) => r.table_name),
-    ["events", "hosts", "jobs", "media", "media_derivatives", "schema_migrations"],
+    ["events", "export_items", "exports", "hosts", "jobs", "media", "media_derivatives", "schema_migrations"],
   );
   assert.deepEqual(relations.filter((r) => r.table_type === "VIEW").map((r) => r.table_name), ["guest_visible_media"]);
 });

@@ -21,8 +21,9 @@ export function formatDateTime(iso: string, zone: IndonesianTimeZone): string {
   return `${text} ${TIME_ZONES[zone].label}`;
 }
 
-/** "3,2 MB" / "840 KB" in Indonesian number formatting. */
+/** "3,2 MB" / "840 KB" / "2,4 GB" in Indonesian number formatting. */
 export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${sizeFormat.format(Math.max(1, bytes / 1024))} KB`;
-  return `${sizeFormat.format(bytes / (1024 * 1024))} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${sizeFormat.format(bytes / (1024 * 1024))} MB`;
+  return `${sizeFormat.format(bytes / (1024 * 1024 * 1024))} GB`;
 }

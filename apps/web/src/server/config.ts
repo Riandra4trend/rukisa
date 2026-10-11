@@ -9,7 +9,27 @@ export type AppConfig = {
   hostAccessKey: string | null;
   publicBaseUrl: string;
   secureCookies: boolean;
+  exports: ExportConfig;
 };
+
+export type ExportConfig = {
+  /** How long a ready ZIP stays downloadable before it is deleted. */
+  ttlMs: number;
+  /** Free disk space that must remain after the estimated archive is written. */
+  reserveBytes: number;
+  /** Archives built at the same time, across all worker processes. */
+  maxConcurrent: number;
+  /** Local scratch directory for archives being written. */
+  tempDir: string;
+};
+
+function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number, max: number): number {
+  const raw = env[name]?.trim();
+  if (!raw) return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > max) throw new ConfigError(`${name} must be a whole number from 1 to ${max}.`);
+  return value;
+}
 
 // Local development only. Production refuses to start without these.
 const DEV_SIGNING_SECRET = "rukisa-dev-only-insecure-signing-secret-change-me";
@@ -43,14 +63,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new ConfigError("RUKISA_HOST_ACCESS_KEY must be at least 16 characters.");
   }
 
+  // Runtime data path, not a source dependency: keep it out of build file tracing.
+  const dataDir = path.resolve(/*turbopackIgnore: true*/ env.RUKISA_DATA_DIR?.trim() || path.join(/*turbopackIgnore: true*/ process.cwd(), ".data"));
+
   return {
     storageDriver: "local",
-    // Runtime data path, not a source dependency: keep it out of build file tracing.
-    dataDir: path.resolve(/*turbopackIgnore: true*/ env.RUKISA_DATA_DIR?.trim() || path.join(/*turbopackIgnore: true*/ process.cwd(), ".data")),
+    dataDir,
     databaseUrl,
     signingSecret,
     hostAccessKey,
     publicBaseUrl: (env.RUKISA_PUBLIC_BASE_URL?.trim() || "http://localhost:3000").replace(/\/+$/, ""),
     secureCookies: isProduction,
+    exports: {
+      ttlMs: positiveInt(env, "RUKISA_EXPORT_TTL_HOURS", 24, 24 * 14) * 60 * 60_000,
+      reserveBytes: positiveInt(env, "RUKISA_EXPORT_RESERVE_MB", 1024, 1024 * 1024) * 1024 * 1024,
+      maxConcurrent: positiveInt(env, "RUKISA_EXPORT_MAX_CONCURRENT", 1, 8),
+      // Same filesystem as objects/, so a finished archive is moved into storage by rename.
+      tempDir: path.join(dataDir, "tmp", "exports"),
+    },
   };
 }

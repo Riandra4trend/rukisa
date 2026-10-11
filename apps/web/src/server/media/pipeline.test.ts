@@ -84,8 +84,9 @@ test("duplicate execution of the same job is harmless", async (t) => {
   const { repo, handler, upload, derivativeRows } = await setup(t);
   const id = await upload(await orientedJpegWithGps());
   const job = { id: "manual", kind: "media.derivatives", subjectId: id, attempts: 1, maxAttempts: 4 };
-  await Promise.all([handler.run(job), handler.run(job)]);
-  await handler.run(job);
+  const context = { heartbeat: async () => {} };
+  await Promise.all([handler.run(job, context), handler.run(job, context)]);
+  await handler.run(job, context);
   assert.equal(await derivativeRows(id), 2);
   assert.equal((await repo.get(id))?.derivativesStatus, "ready");
 });
